@@ -68,6 +68,9 @@ float bh(float n){ return fract(sin(n*127.1 + 3.7)*43758.5453); }
 float kink(float x, float sd){ float i = floor(x), f = x - i; return mix(bh(i + sd), bh(i + 1. + sd), f)*2. - 1.; }
 float way(float t, float sd){ return kink(t*4.3, sd)*.58 + kink(t*12.1, sd + 7.3)*.28 + kink(t*31., sd + 13.9)*.14; }
 float held(float t){ return min(1., (1. - t)*7.)*min(1., t*5. + .35); }
+// how far off the straight line the channel is at t; past its end (t > 1) it goes on wandering as it did, or what runs
+// on down out of a thing struck in the air is a bar and not a bolt
+float off(float t, float sd, float amp){ return way(t, sd)*amp*(t > 1. ? .7*min(1., (t - 1.)*9.) : held(t)); }
 void main(){
   vec2 uv = gl_FragCoord.xy/uRes; vec2 s, a, b; if (!segPlane(uCa, uCb, uv, s, a, b)) discard;
   float len = max(length(b - a), 1e-3); vec2 dir = (b - a)/len;
@@ -85,8 +88,11 @@ void main(){
   if (clear <= 0.) discard;
   float f1 = .06 + .03*bh(sd + 1.), f2 = f1 + .05 + .03*bh(sd + 2.);
   float I = tr < 0. ? 0. : exp(-tr/.045) + .6*step(f1, tr)*exp(-(tr - f1)/.04) + .38*step(f2, tr)*exp(-(tr - f2)/.05);
+  // (a thread of it is left hanging in the air for a third of a second more, thinner than the stroke was: what the eye keeps of a bolt)
+  float tail = tr < 0. ? 0. : .1*exp(-tr/.2);
   float Ib = tr < 0. ? 0. : exp(-tr/.03) + .12*I, lead = tr < 0. ? .09 : 0.;
-  float o = way(tc, sd)*amp*held(tc), e = .004, slope = (way(tc + e, sd)*amp*held(tc + e) - o)/(e*len);
+  float tq = t > 1. && head > 1. ? min(t, 1. + past) : tc, e = .004;
+  float o = off(tq, sd, amp), slope = (off(tq + e, sd, amp) - o)/(e*len);
   float x = abs(d - o)/sqrt(1. + slope*slope);
   // the light round the channel is round its two ends as well (it is seen foreshortened, and a light that stopped
   // square across it would stop on a line in the picture): xr is how far this is from the stroke, ends and all
@@ -95,11 +101,12 @@ void main(){
   // some reaches of it burn harder than others; and as it dies it goes to beads
   float hot = .7 + .6*bh(floor(tc*37.) + sd);
   float bead = mix(1., smoothstep(.35, .6, .5 + .5*kink(tc*26., sd + 40.)), sat((tr - f2 - .03)/.07));
-  float kA = (I + lead*(1. + 4.*exp(-sq((tc - head)*len/.5))))*hot*bead, kM = kA*seen;
+  float kA = (I + lead*(1. + 4.*exp(-sq((tc - head)*len/.5))))*hot*bead, kM = kA*seen, kT = tail*hot*bead*seen;
   // the light round it is gone by a couple of spreads out: the box it is drawn in ends not far beyond. Where the
   // channel runs on past its end it takes only a close sheath with it
-  float core = exp(-x*x/(w*w))*kM, glow = kA*exp(-xr/spread)*smoothstep(edge, edge*.5, xr);
-  float sheath = max(kA/(1. + sq(xr/(w*2.6)))*smoothstep(edge, edge*.3, xr), kM*step(te, t)/(1. + sq(x/(w*2.6)))*smoothstep(.25, .05, x));
+  // (the core is cut hard: seen from behind him at a dozen strides it must be a bar of white, not a soft tube)
+  float core = exp(-sq(sq(x/w)))*kM + exp(-x*x/(w*w*.16))*kT, glow = kA*exp(-xr/spread)*smoothstep(edge, edge*.5, xr);
+  float sheath = max(kA/(1. + sq(xr/(w*1.9)))*smoothstep(edge, edge*.3, xr), kM*step(te, t)/(1. + sq(x/(w*1.9)))*smoothstep(.25, .05, x));
   float coreB = 0., sheathB = 0.;
   int nb = int(uK.w);
   for (int i = 0; i < 6; i++){

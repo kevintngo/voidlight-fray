@@ -2,9 +2,9 @@
 import { FX_PARS, NOISE3 } from '../vfx/shared-glsl';
 
 /** Half the side of the box the hole bends the picture in (m); beyond it nothing is moved. */
-export const REACH = 3.4;
+export const REACH = 3.9;
 /** The nova's box: half its width and half its height (m), and how far below the box's middle the hole hung. */
-export const NV = 4.6, NH = 3.2, NDROP = 0.7;
+export const NV = 4.6, NH = 4.3, NDROP = 0.5;
 /** Half the side of the ground the scar may cover (m). */
 export const SB = 5.2;
 /** Half the side of the bead's box (m). */
@@ -185,9 +185,11 @@ void main(){
 // What the release throws out and what it leaves in the air. The first is the energy nova's shell (vfx_animated/01):
 // gas driven out in a thin sphere, torn into filaments along the way it is going. The second is that study's ring of
 // nebula, here what is left when the light has gone: dust in a sheet, wound into arms, turning slowly and sinking to
-// the ground, lit only by what still glows below it.
+// the ground, lit only by what still glows below it. The sheet lies in the plane the disc turned in: the disc is leant
+// toward whoever is watching, so what it leaves is seen as a wheel and not as a line.
 //   uK: radius of the shell (m), its light, how much dust, light on the dust
 //   uK2: how far the dust has sunk (m), how far it has turned, thickness of the shell (m), light at the heart
+//   uCa: the axis the disc turned on
 export const NOVA = /* glsl */ `
 void medium(vec3 p, out vec3 em, out vec3 sc, out vec3 ex){
   em = vec3(0.); sc = vec3(0.); ex = vec3(0.);
@@ -197,22 +199,23 @@ void medium(vec3 p, out vec3 em, out vec3 sc, out vec3 ex){
     vec3 d = s/max(r, .01);
     float fil = billow(d*4.8 + uSeed), fine = grain(d*15. + uSeed*2.);
     // torn into strings along the way it is going: most of the shell is nothing, and the strings are what is seen
-    float shell = exp(-e*e)*(.04 + 3.6*sq(smoothstep(.36, .72, fil))*(.3 + 1.4*fine));
-    em += mix(vec3(.42, .1, 1.3), vec3(1.5, 1.25, 1.7), sat(fil*2.6 - 1.1))*shell*uK.y;
+    float shell = exp(-e*e)*(.015 + 3.8*sq(smoothstep(.44, .78, fil))*(.25 + 1.5*fine));
+    em += mix(vec3(.4, .08, 1.3), vec3(1.5, 1.25, 1.7), sat(fil*3.2 - 1.75))*shell*uK.y;
     ex += vec3(shell*.6*sat(uK.y*1.5));
   }
   if (uK2.w > 0.) em += vec3(1.15, 1., 1.3)*uK2.w*gauss(r/.55);
   if (uK.z > 0.){
-    float rho = length(s.xz);
+    vec3 e1 = normalize(cross(uCa, vec3(.3, 0., 1.))), w = vec3(dot(s, e1), dot(s, uCa), dot(s, cross(uCa, e1)));
+    float rho = length(w.xz);
     if (rho < 4.4){
-      float y = s.y + uK2.x - .3*sin(rho*1.5 - uK2.y*2.) - .1*rho, band = bell(y, .2 + .09*rho);
+      float y = w.y + uK2.x - .3*sin(rho*1.5 - uK2.y*2.) - .1*rho, band = bell(y, .2 + .09*rho);
       if (band > .01){
-        float ph = atan(s.z, s.x) - 2.1*log(rho + .35) + uK2.y;
+        float ph = atan(w.z, w.x) - 2.1*log(rho + .35) + uK2.y;
         float arms = grain(vec3(cos(ph)*1.5 + 5., sin(ph)*1.5 + 5., rho*.95 + uSeed)), fine = billow(s*2.3 + uSeed);
         float dust = band*smoothstep(.4, .72, arms)*(.12 + 2.*fine*fine*1.3)*smoothstep(4.4, 2.4, rho)*smoothstep(.15, .9, rho)*uK.z;
         // dust that still glows of itself: it veils the ground a little and no more, or the fused ground is lost under it
         ex += vec3(.5, .56, .75)*dust*.2;
-        sc += dust*mix(vec3(.3, .08, .95), vec3(.9, .5, 1.4), sat(fine*1.6 - .7))*uK.w/(.8 + .16*rho*rho);
+        sc += dust*mix(vec3(.24, .05, .85), vec3(.8, .34, 1.35), sat(fine*1.6 - .7))*uK.w/(.8 + .16*rho*rho);
       }
     }
   }

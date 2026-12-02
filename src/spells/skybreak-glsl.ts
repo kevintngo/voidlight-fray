@@ -1,76 +1,91 @@
-// Shader text for Skybreak. Five studies carry it (vfx_realistic 01 fuel-air fireball, 03 condensation dome,
-// 05 smoke plume, 09 afterburner; vfx_animated 06 phoenix wings): each is a posed loop on a studio floor there; here
-// each is one event with a beginning and an end, driven from the spell (skybreak.ts) and lit for a dark world.
+// Shader text for Skybreak. Some of it is from the studies (vfx_realistic 03 condensation dome, 09 afterburner;
+// vfx_animated 06 phoenix wings): each is a posed loop on a studio floor there; here each is one event with a
+// beginning and an end, driven from the spell (skybreak.ts) and lit for a dark world. The rest is the spell's own,
+// made to be read from behind and above the hero: the mark on the ground where the blow will fall, the crown of fire
+// that stands round it when it does, and the ring of fire that runs out from it along the ground.
 import { FX_PARS, NOISE3 } from '../vfx/shared-glsl';
-import { PUFF, PYRO, SKY_LIGHT } from './skybreak-pyro';
+import { PYRO } from './skybreak-pyro';
 
-// The fireball, and the column of smoke it becomes. The study's cloud is an envelope (a cap riding a stem, a skirt on
-// the floor) with lobes eaten into it by noise, and soot lit from the key side and shadowed by its own bulk. Here the
-// envelope is driven: the cap swells and climbs, rolls over as a ring vortex does (up through the middle, down round
-// the rim, and the lobes turn with it), the stem thins, and the wind leans and eats what is left. The heat is kept
-// by the heart: a crust of soot forms on the outside within a breath and thickens inward, so that fire is seen only
-// down the creases between the lobes and at the foot, which is what makes a fireball look like one.
-//   uK: the cap's radius (m), its height (m), heat of the heart (1.6 white .. 0 soot), how much of it is left
-//   uK2: half the box (m), how far the cap has rolled over (radians at the core of the ring)
-//   uCa: lean at the cap's height (m: x, z), how far the air has eaten into it (0..1)
-//   uCb: reach of the skirt on the ground (cap radii; 0 none), thickness of the stem (0 none .. 1), depth of the crust (cap radii)
-export const BALL = /* glsl */ `${PYRO}${PUFF}${SKY_LIGHT}
-float ballEnv(vec3 q, float yc){
-  float d = length((q - vec3(0., yc, 0.))*vec3(1., 1.28, 1.)) - 1.;
-  if (uCb.y > 0.) d = smin(d, max(length(q.xz) - uCb.y*mix(.8, .5, sat(q.y/max(yc, .05))), q.y - yc), .4);
-  if (uCb.x > 0.) d = smin(d, length(vec3(q.x, q.y*3.2, q.z)) - uCb.x, .3);
-  return d;
-}
-vec3 ballRoll(vec3 q, float yc){
-  float rxz = length(q.xz) + 1e-4; vec2 to = vec2(rxz - .6, q.y - yc);
-  float ang = uK2.w*exp(-dot(to, to)*1.5), cs = cos(ang), sn = sin(ang);
-  vec2 tr = vec2(to.x*cs - to.y*sn, to.x*sn + to.y*cs);
-  return vec3(q.x/rxz*(tr.x + .6), tr.y, q.z/rxz*(tr.x + .6));
-}
-// nothing that burns is round: the largest swirls push the whole cloud about
-vec3 ballBent(vec3 w){
-  vec3 q = w/uK.x, a = q*.7 + uSeed;
-  return q + (vec3(grain(a), grain(a + 31.7), grain(a + 67.3)) - .5)*vec3(.62, .3, .62);
-}
-// (how much stands at a point already bent: the shadow's taps, which borrow the bend of the point they shade)
-float ballLow(vec3 q){
-  float yc = uK.y/uK.x, d = ballEnv(q, yc);
-  if (d > .3) return 0.;
-  return smoothstep(0., .3, -d + (puff1(ballRoll(q, yc)*1.9 + uSeed) - .45)*.8 - uCa.z*.5)*uK.w;
-}
+// Where the blow will fall, laid on the ground for as long as the hero is in the air: the wait made into a threat. A
+// dashed rim at the reach of the blow, creeping round; rings that run in from it to the middle, slowly at first and
+// quicker as the blow nears; ticks inside the rim; and under the point of the blade a spot that grows toward white.
+// It is light lying on wet ground, so it is strongest where the ground would mirror it.
+//   uK: how near the blow is (0 just marked .. 1 now), the reach of the blow (m), brightness, seconds
+//   uK2.x: half the box (m)
+export const MARK = /* glsl */ `
+float markSq(float x){ return x*x; }
+vec4 mark(vec3 q, vec3 P, vec3 scn){
+  vec2 d = q.xz*uK2.x; float r = length(d), R = uK.y, k = uK.x, t = uK.w;
+  if (r > R*1.1) return vec4(0., 0., 0., 1.);
+  float a = atan(d.y, d.x), u = r/R, lum = dot(scn, vec3(.3, .5, .2));
+  float rim = exp(-markSq((r - R)/.09))*(.3 + .7*step(.3, fract(a*3.8197 + t*.5)));
+  // (the cosine of a phase that grows with time and with radius: its crests run inward)
+  float ph = u*2.2 + t*(.9 + 1.6*k) + 1.3*k*k;
+  float rings = pow(.5 + .5*cos(6.2832*ph), 10.)*smoothstep(1.02, .9, u)*smoothstep(0., .12, u)*(.25 + .75*k)*(.4 + .6*u);
+  float ticks = pow(.5 + .5*cos(a*12.), 40.)*smoothstep(.72, .98, u)*step(u, 1.)*.5;
+  float spot = exp(-r*r/(.5 + 2.6*k*k))*(.3 + 1.7*k*k);
+  float fill = (1. - smoothstep(.2, 1., u))*.07*(1. + 3.*k);
+  float n = .75 + .5*noise2(P.xz*5. + t);
+  vec3 gold = mix(vec3(1., .62, .2), vec3(1., .86, .6), k);
+  vec3 add = gold*(rim*2.4 + rings*2. + ticks + fill)*n*(lum*5. + .26) + vec3(1., .82, .5)*spot*(lum*4. + .3);
+  return vec4(add*uK.z, 1.);
+}`;
+
+// The crown: what stands round the place where the hero comes down. Not a ball: a ring of fire thrown up out of the
+// ground about him and opening a little as it climbs, as the crown of a splash does, each bearing with a tongue of
+// its own height, white-gold at the root and gold where it thins. He is in the middle of it and must be seen there,
+// so the side of the ring toward the eye is kept low. It is thrown, not burning: it is up in a few frames, stands a
+// moment, and then lets go of the ground and is torn away upward. Small, the same thing is the spit of fire where a
+// lance lands.
+//   uK: its radius at the ground (m), its height (m), how far it has risen (0..1), how much of it has let go (0..1)
+//   uK2: half the box (m), brightness.  uCa: the way to the eye over the ground (unit x, z), how low the side toward it is kept (0..1)
+//   uCb.x: how much it opens as it climbs (metres out per metre up)
+export const CROWN = /* glsl */ `${PYRO}
 void medium(vec3 p, out vec3 em, out vec3 sc, out vec3 ex){
   em = vec3(0.); sc = vec3(0.); ex = vec3(0.);
   vec3 w = p*uK2.xyz; w.y += uK2.y;
-  if (w.y < -.05) return;
-  w.xz -= uCa.xy*sq(w.y/max(uK.y, .5));
-  // (most of the box is empty air: know that before any noise is read)
-  float yc = uK.y/uK.x;
-  if (ballEnv(w/uK.x, yc) > .9) return;
-  vec3 q = ballBent(w); float d = ballEnv(q, yc);
-  if (d > .5) return;
-  float n = puff(ballRoll(q, yc)*1.9 + uSeed), shape = -d + (n - .45)*1.3 - uCa.z*(.2 + .9*(1. - n));
-  if (shape <= 0.) return;
-  float deep = smoothstep(0., .6, shape), dens = smoothstep(0., .16, shape)*(1. + 1.6*deep)*uK.w;
-  // (the visible surface lies deeper in the envelope the deeper the crease, so a crust measured from the envelope
-  // leaves exactly the creases open; what the air has eaten away since does not count)
-  float h = uK.z, foot = exp(-max(q.y, 0.)*1.6), in0 = -d - uCa.z*(.2 + .9*(1. - n));
-  float hot = smoothstep(uCb.z - .07, uCb.z + .11, in0 + .42*foot);
-  // (the swell of each lobe has met the air and is redder; down the creases between them the heart still shows)
-  float roil = grain(q*5.3 + uSeed*1.7 - vec3(0., uAge*.9, 0.));
-  float temp = h*hot*(.5 + .25*foot + .62*smoothstep(.55, .08, n) + (.3 + .6*smoothstep(1., .3, h))*(roil - .5));
-  em = heatGlow(temp)*dens*1.5;
-  float above = ballLow(q + SKY_DIR*.3), under = ballLow(q - vec3(0., .4, 0.));
-  // (the fire lights the smoke from below and from inside: the underside of the cap and the walls of its creases
-  // glow, and its top, with the whole bulk between it and the fire, is soot under a cold sky)
-  // (and the fire is one place, at the foot of the column: a puff that has drifted out to the side, or stands high
-  // over it, has none of its light and is soot like the rest)
-  float form = .1 + .9*smoothstep(.1, .62, n), reach = exp(-dot(q.xz, q.xz)*1.5)/(1. + .6*q.y*q.y);
-  vec3 light = vec3(.3, .33, .42)*(.04 + .96*exp(-above*3.6))*form
-    + (heatGlow(min(h, 1.)*.8)*.55 + vec3(.5, .17, .03)*sat(h*1.6))*exp(-under*4.2)*(.3 + .7*form)*reach;
-  // soot is far blacker to look through than the fire it came from
-  float thick = dens*mix(8., 2.6, hot);
-  ex = vec3(thick);
-  sc = vec3(.088, .083, .078)*light*thick;
+  float r = length(w.xz), H = uK.y;
+  if (r < 1e-3) return;
+  vec2 dir = w.xz/r;
+  // (noise read round a circle has no seam.) A few bearings have the tall tongues; between them the wall is low
+  float peak = sat(1.9*(.7*grain(vec3(dir*2.6, uSeed)) + .3*grain(vec3(dir*7., uSeed + 5.))) - .45);
+  float low = 1. - uCa.z*smoothstep(.1, .85, dot(dir, uCa.xy));
+  float tall = H*(.28 + .72*peak)*low*uK.z, y = w.y/max(tall, .05);
+  if (y > 1.1) return;
+  float rc = uK.x + uCb.x*w.y*(1. + .5*y), thick = (.26 + .04*H)*(1.05 - .85*y), off = (r - rc)/thick;
+  if (abs(off) > 1.5) return;
+  float n = grain(vec3(dir*(5. + r), w.y*1.3 - uAge*8.) + uSeed), f = grain(vec3(dir*(13. + 2.*r), w.y*3.1 - uAge*14.) - uSeed);
+  float body = n*.66 + f*.34, gone = uK.w;
+  float dens = smoothstep(0., .45, 1. - off*off - .5*y*y + (body - .5)*(1.1 + 1.3*y) - gone*1.4*(1.25 - y));
+  if (dens <= .002) return;
+  float temp = (1.26 - .7*y - .2*abs(off) + .4*(body - .5))*(1. - .25*gone);
+  // (it has body enough that the far side of the ring seen through the near side comes to a limit, and not to white;
+  // and it is brightest at the root, so that the tongues keep their gold against the sky)
+  em = heatGlow(temp)*dens*uK2.w*(1.25 - .6*min(y, 1.));
+  ex = vec3(dens*1.1);
+}`;
+
+// The ring: fire running out along the ground from a blow, low and fast. Its front is a ragged lip (fingers run
+// ahead of it); behind the front it is a carpet of small flame that is out in a moment. Seen from above and behind it
+// is an ellipse opening across the whole picture, and it never stands higher than a knee, so it hides nothing.
+//   uK: the radius of its front (m), the height of its lip (m), brightness, how far behind the front it still burns (m)
+//   uK2: half the box (m)
+export const RING = /* glsl */ `${PYRO}
+void medium(vec3 p, out vec3 em, out vec3 sc, out vec3 ex){
+  em = vec3(0.); sc = vec3(0.); ex = vec3(0.);
+  vec3 w = p*uK2.xyz; w.y += uK2.y;
+  float r = length(w.xz);
+  if (r < .2) return;
+  vec2 dir = w.xz/r;
+  float b = uK.x*(.86 + .22*grain(vec3(dir*3.3, uSeed))) - r;
+  if (b < -.3 || b > uK.w) return;
+  float n = grain(vec3(w.xz*1.25, w.y*1.6 - uAge*5.) + uSeed), lip = exp(-b*1.3);
+  float tall = uK.y*(.22 + .78*lip)*(.5 + n);
+  float dens = smoothstep(tall, tall*.2, w.y)*smoothstep(-.3, .12, b)*(1. - smoothstep(uK.w*.45, uK.w, b))*smoothstep(.28, .62, n + .4*lip);
+  if (dens <= .002) return;
+  float temp = .52 + .64*lip - .4*w.y/max(tall, .05) + .3*(n - .5);
+  em = heatGlow(temp)*dens*uK.z;
+  ex = vec3(dens*1.2);
 }`;
 
 // The shock: the study's condensation dome. For an instant the air behind the front is wrung into mist, and a
@@ -100,12 +115,12 @@ void main(){
   gl_FragColor = vec4(bent*wgt + mist, 1. - wgt);
 }`;
 
-// What it does to the ground. Before the blow: light gathering under the point of the blade. At the blow: the front
-// of the shock running out over the floor, the floor swimming under it. After: a scorched pit, its paving cracked
-// small at the middle, embers standing in it (yellow for a moment, then orange, then the red that lasts), a few long
-// fractures run out past the rim, and soot and pale dirt combed outward the way the blast went. Where the land
-// keeps its own marks (see world/land.ts) those show through: this is laid thin over anything already glowing.
-//   uK: seconds since the blow (negative: still coming), radius of the pit (m), heat left in it, what is left of the mark
+// What it does to the ground. At the blow: the front of the shock running out over the floor, the floor swimming
+// under it. After: a scorched pit, its paving cracked small at the middle, embers standing in it (yellow for a moment,
+// then orange, then the red that lasts), a few long fractures run out past the rim, and soot and pale dirt combed
+// outward the way the blast went. Where the land keeps its own marks (see world/land.ts) those show through: this is
+// laid thin over anything already glowing.
+//   uK: seconds since the blow, radius of the pit (m), heat left in it, what is left of the mark
 //   uK2.x: half the box (m)
 export const CRATER = /* glsl */ `${PYRO}
 float sq2(float x){ return x*x; }
@@ -116,12 +131,6 @@ vec3 plates(vec2 p){ vec2 k = floor(p); float first = 9., second = 9., seed = 0.
 vec4 mark(vec3 q, vec3 P, vec3 scn){
   vec2 d = q.xz*uK2.x, g = P.xz; float r = length(d), t = uK.x;
   float lum = dot(scn, vec3(.3, .5, .2));
-  if (t < 0.){
-    float k = smoothstep(-.36, 0., t), n = fbm(g*3. + uSeed);
-    float spot = exp(-r*r/(.25 + 1.6*k))*k*k;
-    float ring = exp(-sq2((r - 3.6*(1. - k))/.22))*k*(1. - k)*3.;
-    return vec4(vec3(1., .44, .11)*(spot*4.5 + ring*.6)*(.55 + .9*n)*(lum*7. + .12), 1.);
-  }
   float rough = fbm(g*1.3 + uSeed) - .5, fine = fbm(g*5.7 + 3.), grow = smoothstep(0., .07, t), Rp = uK.y;
   vec2 dir = d/max(r, .001);
   // the front over the ground, and the ground swimming under it
@@ -158,33 +167,26 @@ vec4 mark(vec3 q, vec3 P, vec3 scn){
   return vec4(add + bent*wgt*keep, (1. - wgt)*keep);
 }`;
 
-// What the hero leaves in the air: the column of exhaust under the leap, and the streak of the fall. The afterburner
-// study's jet at the head (a core whose width breathes, shock cells strung along it as bright knots), cooling behind
-// it through orange into a sheath of smoke that swells and stays.
+// What the hero leaves in the air: the streak under the leap, and the streak of the fall. The afterburner study's jet
+// (a core whose width breathes, shock cells strung along it as bright knots), white at its head and cooling behind it.
+// It is fire only: nothing of it is left standing to hide the ground.
 //   uK: its length (m), how far its head has got (m), where it now begins (m), brightness
-//   uK2: half its width (m), radius of the fire at the head (m), how much smoke, how far the shock cells have streamed
-export const TRAIL = /* glsl */ `${PYRO}${PUFF}${SKY_LIGHT}
+//   uK2: half its width (m), radius of the fire at the head (m), how far behind the head it stays hot (m), how far the shock cells have streamed
+export const TRAIL = /* glsl */ `${PYRO}
 void medium(vec3 p, out vec3 em, out vec3 sc, out vec3 ex){
   em = vec3(0.); sc = vec3(0.); ex = vec3(0.);
   float s = (p.z*.5 + .5)*uK.x, b = uK.y - s;
   if (b < -.25 || s < uK.z - .6) return;
   vec2 c = p.xy*uK2.x; float r = length(c), rf = uK2.y;
-  float n = puff(vec3(c*(.55/rf), s*.5) + uSeed);
+  float n = grain(vec3(c*(.9/rf), s*.5 - uAge*3.) + uSeed);
   float left = smoothstep(uK.z - .5, uK.z + 1.4, s)*smoothstep(-.25, .15, b);
-  // the fire: white at the head, orange a few metres behind it, gone by six
   float phase = b*5.2/sqrt(rf*4.) - uK2.w;
-  float radius = rf*(1. + .1*b)*(1. + .28*cos(phase)*exp(-b*.45));
+  float radius = rf*(1. + .1*min(b, 6.))*(1. + .28*cos(phase)*exp(-b*.45));
   float core = gauss(r/radius)*left;
   float knots = gauss((r - radius*.45*abs(fract(phase/6.2831853) - .5)*2.)/(radius*.3))*exp(-b*.55);
-  float temp = (1.55*exp(-b*.5) + .2)*(.55 + .6*core)*(1. - .35*n);
-  em = heatGlow(temp)*core*(1. + 1.4*knots)*uK.w*exp(-b*.32);
-  // the smoke it turns to, swelling as it is left behind
-  float rs = rf*(1.5 + 1.25*pow(max(b, 0.), .6));
-  float shape = 1. - r/rs + (n - .4)*1.05;
-  float smoke = smoothstep(0., .3, shape)*smoothstep(.5, 2.6, b)*uK2.z*left;
-  vec3 light = SKY_COL*(.2 + .8*sat(.55 + .6*c.y/rs))*(.35 + .65*smoothstep(.05, .5, n)) + heatGlow(temp*.8)*uK.w*.35/(1. + sq(r/radius)*.5);
-  ex = vec3(smoke*1.8 + core*.5);
-  sc = vec3(.11, .105, .1)*light*smoke*1.8;
+  float temp = (1.55*exp(-b/uK2.z) + .2)*(.55 + .6*core)*(1. - .35*n);
+  em = heatGlow(temp)*core*(1. + 1.4*knots)*uK.w*exp(-b*.64/uK2.z);
+  ex = vec3(core*.5);
 }`;
 
 // A lance of fire out of the sky: a white thread in an orange sheath, its head running down, dying from the top.

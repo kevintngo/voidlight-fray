@@ -126,8 +126,32 @@ function slab(seed: number): RockShape {
   return solid(faces, false, true);
 }
 
+/**
+ * A fang of crust: laid out as a slab is (its hinge along x, one unit back from it, its top the ground's old surface),
+ * but it narrows from the hinge to a point set off to one side, its edges are broken in steps, and it thins toward the
+ * point. Stood on its hinge it is a spike with a wide foot.
+ */
+function fang(seed: number): RockShape {
+  const rng = new RNG(seed), j = (a: number): number => rng.range(-a, a), tip = j(0.22);
+  const rim: Array<[number, number]> = [[-0.5 + j(0.04), j(0.03)], [j(0.12), -0.03 + j(0.03)], [0.5 + j(0.04), j(0.03)], [0.4 + j(0.05), 0.26 + j(0.06)], [0.3 + tip * 0.4 + j(0.05), 0.5 + j(0.06)],
+    [0.13 + tip * 0.8 + j(0.03), 0.8 + j(0.05)], [tip, 1 + j(0.04)], [-0.11 + tip * 0.8 + j(0.03), 0.74 + j(0.06)], [-0.29 + tip * 0.4 + j(0.05), 0.44 + j(0.07)], [-0.43 + j(0.05), 0.2 + j(0.06)]];
+  const top = rim.map(([x, z]) => new Vector3(x, 0, z)), thin = (z: number): number => 1 - 0.72 * Math.min(1, Math.max(0, z));
+  const lip = top.map((p) => new Vector3(p.x * 1.02, -rng.range(0.08, 0.18) * thin(p.z), p.z * 1.02));
+  const bot = top.map((p) => new Vector3(p.x * rng.range(0.7, 0.88), -rng.range(0.75, 1.05) * thin(p.z), p.z * rng.range(0.82, 0.94)));
+  const under = new Vector3(j(0.1), -1.12, 0.26 + j(0.08));
+  const faces: Face[] = [{ p: top, crust: 1 }];
+  for (let i = 0; i < top.length; i++) {
+    const k = (i + 1) % top.length;
+    faces.push({ p: [top[i], top[k], lip[k]], crust: 1 }, { p: [top[i], lip[k], lip[i]], crust: 1 });
+    faces.push({ p: [lip[i], lip[k], bot[k]], crust: 0 }, { p: [lip[i], bot[k], bot[i]], crust: 0 });
+    faces.push({ p: [bot[i], bot[k], under], crust: 0 });
+  }
+  return solid(faces, false, true);
+}
+
+/** The shards rubble is made of. Of the slabs, the first two are plates and the rest are fangs (see SlabOpts.spike in rubble.ts). */
 export function rockShapes(): { chunks: RockShape[]; slabs: RockShape[] } {
-  return { chunks: [lump(4107), lump(977), flake(6151), splinter(2243)], slabs: [slab(31), slab(5881)] };
+  return { chunks: [lump(4107), lump(977), flake(6151), splinter(2243)], slabs: [slab(31), slab(5881), fang(733), fang(9091)] };
 }
 
 // aRk: which ground (0 stone, 1 meadow, 2 cinder, 3 crystal, 4 bone), a seed, heat, lightness.

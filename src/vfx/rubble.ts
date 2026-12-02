@@ -25,6 +25,8 @@ export interface SlabOpts {
   rise?: number; delay?: number; life?: number;
   /** 0..1: molten light on its broken underside */
   heat?: number;
+  /** a fang and not a plate: it narrows from the hinge to a point (stood near upright, a spike of rock) */
+  spike?: boolean;
 }
 
 /** Most chunks and slabs alive at once: past that, the oldest make way. */
@@ -218,7 +220,7 @@ export const Rubble = {
   slab(x: number, z: number, yaw: number, len: number, wid: number, thick: number, tilt: number, o: SlabOpts = {}): void {
     if (!slabBatches.length) return;
     const s = freeSlab();
-    s.on = true; s.shape = R() < 0.5 ? 0 : 1; s.stage = 0; s.t = -(o.delay ?? 0);
+    s.on = true; s.shape = (o.spike ? 2 : 0) + (R() < 0.5 ? 0 : 1); s.stage = 0; s.t = -(o.delay ?? 0);
     s.x = x; s.z = z; s.y = groundAt ? groundAt(x, z) : lastY; s.yaw = yaw; s.len = len; s.wid = wid; s.thick = thick; s.tilt = tilt;
     s.rise = Math.max(0.05, o.rise ?? 0.35); s.life = o.life ?? 8; s.heat = o.heat ?? 0;
     s.kind = KIND[Land.biome(x, z)]; s.seed = R(); s.val = R(0.85, 1.12); s.roll = RS(0.16);

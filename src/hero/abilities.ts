@@ -1,9 +1,9 @@
 // What a spell is to the hero: the motion the body plays, how the hero moves through it, and the beats at which its
 // effects are let go. The effects themselves live in src/vfx and src/spells. Ten spells are known (ABILITIES); six
 // are carried at a time (loadout.ts), and the HUD swaps them.
-import { aegisRaise } from '../vfx/aegis';
-import { emberLance } from '../vfx/ember';
-import { rimeSigil } from '../vfx/rime';
+import { aegisCall, aegisRaise } from '../vfx/aegis';
+import { emberLance, lanceDraw } from '../vfx/ember';
+import { rimeGather, rimeSigil, rimeTell } from '../vfx/rime';
 import { starGather, starThrow } from '../vfx/voidstar';
 import { faultline } from '../spells/faultline';
 import { maelstrom } from '../spells/maelstrom';
@@ -73,6 +73,7 @@ const lance: Ability = {
   clip: CLIPS.lance, dur: 0.9, cd: 1.4, cancel: 0.66,
   // a half step back as the blade is drawn, the lunge, and the kick of the jet
   move: (t) => (t < 0.2 ? -0.7 : t < 0.24 ? 0 : t < 0.33 ? 9 : t < 0.5 ? -2.4 * (1 - (t - 0.33) / 0.17) : 0),
+  start: lanceDraw,
   beats: [{ t: 0.315, fn: emberLance }],
 };
 
@@ -87,12 +88,12 @@ const star: Ability = {
 const sigil: Ability = {
   id: 'sigil', name: 'Rime Sigil', blurb: 'The blade driven into the ground: frost runs out from it and holds what it reaches.', hue: '#8fe3ff',
   clip: CLIPS.sigil, dur: 1.3, cd: 4, cancel: 0.8,
-  beats: [{ t: 0.365, fn: rimeSigil }],
+  start: rimeTell, tick: rimeGather, beats: [{ t: 0.365, fn: rimeSigil }],
 };
 
 const aegis: Ability = {
-  id: 'aegis', name: 'Aegis', blurb: 'A honeycomb ward that turns every blow while it stands.', hue: '#5fe0c0',
-  clip: CLIPS.aegis, dur: 0.7, cd: 7, cancel: 0.42, beats: [{ t: 0.2, fn: aegisRaise }],
+  id: 'aegis', name: 'Aegis', blurb: 'A honeycomb ward that turns every blow while it stands.', hue: '#ffd27a',
+  clip: CLIPS.aegis, dur: 0.7, cd: 7, cancel: 0.42, start: aegisCall, beats: [{ t: 0.2, fn: aegisRaise }],
 };
 
 /** Every spell there is, in the order the loadout panel shows them. */

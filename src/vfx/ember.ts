@@ -1,12 +1,12 @@
 // Ember: the fire the knight's blade throws. Three studies carry it.
 //   volumes/14 soot flame    -> the sheet of fire a great swing leaves standing in the air (and the soot it turns to)
-//   volumes/19 shock cells   -> the lance: a jet from the point of the blade, strung with shock diamonds
+//   volumes/19 shock cells   -> the lance, once: its core still breathes along its length, but it is rebuilt to be read from behind
 //   wear/15 charring front   -> the burn either leaves on the ground: cracked char, embers in the cracks, a glowing edge
 import { Sound } from '../audio/sound';
 import { Clock } from '../core/clock';
 import { Foes } from '../foes/foes';
 import { Vector3 } from 'three';
-import { R, RS, lerp, sat } from '../core/math';
+import { R, RS, clamp, lerp, sat } from '../core/math';
 import { FX } from '../engine/particles';
 import type { Hero } from '../hero/hero';
 import { blast } from './blast';
@@ -106,55 +106,68 @@ vec4 mark(vec3 q, vec3 P, vec3 scn){
   return charred(g, burnt, f, ends, a, uK2.x*heatLeft(a), markLeft(a), scn);
 }`;
 
-// The study's jet: a core whose width breathes along its length, and inside it the crossing cones of the shock
-// cells, each crossing a bright diamond, the train of them dying away downstream. The study's is a blue exhaust
-// with pale diamonds; this one burns the blade's colour, keeps the blue as a thin skin, and is torn up by noise
-// toward its far end. It is fired: its head runs out from the blade, and it dies from the blade outward.
-//   uK: length of its box (m), how far its head has got (m), where it now begins (m), brightness.  uK2.x: how far the cells have streamed
-//   uCa, uCb: colour of the core, colour of the diamonds
-const JW = 0.75;
-const JET = /* glsl */ `
+// The lance. The study's jet was a thin thing, read from the side; the knight is watched from behind and above, where a
+// thin line running away from the eye is nothing at all. So this one is built to be seen along its length as well as
+// across it: a white-gold core thick enough to be a disc of light end-on, and round it a sheath of flame that opens
+// out like a horn toward its far end and stands taller above the core than below it. The sheath has two lobes that
+// wind round the core as they go, so from any side its outline is a twisting band and not a tube. It is fired (its
+// head runs out from the blade), it holds, and then it does not go out: the core dies from the blade outward and the
+// flames lift off the line, redden and tear apart.
+//   uK: its length (m), how far its head has got (m), where its core now begins (m), brightness
+//   uK2: how far the fire has streamed (m), how far gone it is (0..1), how far the lobes have turned.  uCa: the core's colour
+const LW = 1, LH = 1.25, LOFF = 0.45;                                // half its box across and up (m); how far the core lies under the middle of it
+const SHAFT = /* glsl */ `
 void medium(vec3 p, out vec3 em, out vec3 sc, out vec3 ex){
   em = vec3(0.); sc = vec3(0.); ex = vec3(0.);
   float xm = (p.z*.5 + .5)*uK.x;
-  if (xm > uK.y + .1 || xm < uK.z - .3) return;
-  vec2 c = p.xy*${JW.toFixed(2)}; float x = xm*.3475;                // the study's jet is 2.78 long: here 8 m
-  c.y -= .016*x*x;                                                   // it lifts a little as it goes
-  float far = smoothstep(.25, 1., xm/uK.x), n = billow(vec3(c*4.5, xm*1.5 - 11.*uAge) + uSeed);
-  float support = smoothstep(uK.z - .05, uK.z + .12, xm)*(1. - smoothstep(uK.y - .9, uK.y, xm))*(1. - smoothstep(uK.x*.72, uK.x, xm + 1.6*(n - .5)));
-  float phase = 15.*x - uK2.x;
-  float radius = .8*(.11 + .045*x + .075*(.5 + .5*cos(phase))*exp(-.4*x));
-  float r = length(c)*(1. + 2.2*far*(n - .5));
-  if (r > radius*2.6) return;
-  float core = gauss(r/max(.024, radius))*support;
-  float cone = .8*(.023 + .145*abs(fract(phase/6.2831853) - .5)*2.);
-  float diamonds = gauss((r - cone)/.03)*exp(-.8*x);
-  float skin = gauss((r - 1.2*radius)/(.45*radius))*support*(1. - .7*far);
-  em = (core*(uCa*(.5 + 1.1*n) + diamonds*uCb*(1. + 1.5*far)) + skin*vec3(.34, .1, .62)*.22)*uK.w;
-  ex = vec3(.5*core);
+  if (xm > uK.y + .5) return;
+  float gone = uK2.y, al = xm/uK.x;
+  vec2 c = vec2(p.x*${LW.toFixed(2)}, p.y*${LH.toFixed(2)} + ${LOFF.toFixed(2)});
+  float R = (.24 + .46*al)*(1. + .25*gone);
+  // flames stand up: the sheath is taller above the core than it is wide
+  vec2 ce = vec2(c.x, c.y > 0. ? c.y/(1.3 + .5*gone) : c.y*1.4); float r2 = dot(ce, ce);
+  if (r2 > R*R*3.3) return;
+  float r = sqrt(r2), n = billow(vec3(c.x*2.3, c.y*2.3 - 2.2*uAge, xm*1.05 - uK2.x) + uSeed);
+  float tw = 3.4*xm - 2.*uK2.z, lobe = .5 + .5*((ce.x*ce.x - ce.y*ce.y)*cos(tw) + 2.*ce.x*ce.y*sin(tw))/max(r2, 1e-4);
+  float q = r/(R*(.5 + .68*lobe*(1. - .5*gone)));
+  float head = 1. - smoothstep(uK.y - 1., uK.y + .4, xm + 1.1*(n - .5)), far = 1. - smoothstep(uK.x - 1.4, uK.x - .1, xm + 1.3*(n - .5));
+  float near = smoothstep(uK.z*.4 - .3, uK.z*.4 + .7, xm + .9*(n - .5));
+  float plume = smoothstep(-.3, .34, 1. - q + (1.9 + 1.1*smoothstep(0., R, c.y))*(n - .5) - 1.05*gone)*head*far*near;
+  float flame = plume*(.3 + 1.35*gauss((q - .7 - .34*(n - .5))/.26));
+  float rc = (.095 + .05*al)*(1. + .22*sin(xm*4.6 - uK2.x*1.7)), d0 = length(c)/rc;
+  float core = d0 < 2.4 ? gauss(d0)*sq(1. - gone)*smoothstep(uK.z - .1, uK.z + .5, xm)*(1. - smoothstep(uK.y - .5, uK.y, xm))*(1. - smoothstep(uK.x - .7, uK.x - .05, xm)) : 0.;
+  vec3 fire = mix(vec3(4.5, 1.05, .085), vec3(1.9, .16, .012), smoothstep(.1, 1., .85*q + .8*gone + .3*(.5 - n)));
+  em = (fire*flame*(.3 + 1.7*n)*.56 + uCa*core*9.)*uK.w;
+  // the core is thick enough to hide what is behind it: seen end-on it is as bright as it is from the side, and no brighter
+  ex = vec3(1.3*flame + 9.*core);
 }`;
 
-// The burn under the lance. The jet passed over the ground, it was not ruled on it: what it leaves wanders, swells,
+// The burn under the lance. The fire passed over the ground, it was not ruled on it: what it leaves wanders, swells,
 // breaks off in places and is never quite black (a straight dark bar across the floor reads as a fault in the picture).
-//   uK: length (m), speed of the jet's head (m/s), half the width of the burn (m).  uK2.x: heat
+// While the lance burns overhead the ground under its whole length is lit by it, and the wet shows that as a road of
+// light; a point light or two cannot reach that far, so the mark carries the rest.
+//   uK: length (m), speed of the fire's head (m/s), half the width of the burn (m), half the width of its box (m).  uK2: heat, light
 const SEAR = /* glsl */ `${CHAR}
 vec4 mark(vec3 q, vec3 P, vec3 scn){
-  float x = (q.z*.5 + .5)*uK.x, z = q.x*.9, a = uAge - x/uK.y;
+  float x = (q.z*.5 + .5)*uK.x, z = q.x*uK.w, a = uAge - x/uK.y;
   if (a <= 0.) return vec4(0., 0., 0., 1.);
   vec2 g = P.xz; float rough = roughness(g), along = x/uK.x;
+  float lit = uK2.y*exp(-z*z/(.5 + 1.1*along))*smoothstep(0., .05, a)*exp(-a*2.6)*smoothstep(0., .8, x)*(1. - smoothstep(uK.x - 1.2, uK.x, x));
+  vec3 glow = (vec3(1., .4, .085)*(.25 + dot(scn, vec3(1.6))) + vec3(.5, .13, .02)*fbm(g*3. - vec2(0., uAge*.6)))*lit;
   float wander = .42*(fbm(g*.55 + uSeed) - .5) + .3*rough;
   float broken = smoothstep(.3, .6, fbm(g*.85 + uSeed*1.7 + 4.) + .3*(1. - along));
   float wide = uK.z*(.5 + 1.7*fbm(g*.7 + 9. + uSeed))*(.6 + .4*smoothstep(0., 2.5, x));
   float ends = smoothstep(0., .6, x + rough)*(1. - smoothstep(uK.x*.5, uK.x - .2, x + 2.*rough));
   float f = abs(z + wander) - wide + .3*rough;
   float burnt = (1. - smoothstep(-.2, .12, f))*ends*broken;
-  if (burnt <= .001 && abs(f) > .25) return vec4(0., 0., 0., 1.);
-  return charred(g, burnt*.6, f, ends*broken, a, uK2.x*heatLeft(a), markLeft(a), scn);
+  if (burnt <= .001 && abs(f) > .25) return vec4(glow, 1.);
+  vec4 ch = charred(g, burnt*.6, f, ends*broken, a, uK2.x*heatLeft(a), markLeft(a), scn);
+  return vec4(ch.rgb + glow, ch.a);
 }`;
 
 VFX.volume('flame', FLAME, { steps: 30, unit: 0.9, pool: 3, order: 10 });
 VFX.decal('scorch', SCORCH, { pool: 5 });
-VFX.volume('jet', JET, { steps: 44, pool: 2, order: 11 });
+VFX.volume('lance', SHAFT, { steps: 22, pool: 2, order: 11 });
 VFX.decal('sear', SEAR, { pool: 4 });
 
 /**
@@ -190,50 +203,98 @@ export function emberWave(x: number, y: number, z: number, yaw: number, from: nu
   }
 }
 
-const LANCE = 8, HEAD = 90, HOLD = 0.3, BLADE = 1.3;
+const LANCE = 8, HEAD = 70, HOLD = 0.3, BLADE = 1.3, DIES = 0.78;
 const _tip = new Vector3();
 
-/** The lance: a jet of fire from the point of the knight's blade along the way it is aimed. */
+/**
+ * The tell: the blade takes fire as it is drawn back. Light gathers on it and on the wet ground round the knight's
+ * feet, cinders are pulled in to its point, and it glints once just before the thrust.
+ */
+export function lanceDraw(h: Hero): void {
+  h.at('blade', _tip, 0, 0, BLADE * 0.6);
+  let glinted = false;
+  const lit = VFX.flash(_tip.x, _tip.y, _tip.z, 1, 0.5, 0.15, 30, 7.5, 0.4, { rise: 0.28, pow: 0.5, glow: 2.6 });
+  lit.tick = (f) => {
+    if (h.state !== 'cast') { f.age = f.life; return; }
+    const k = sat(f.age / 0.3);
+    h.at('blade', _tip, 0, 0, BLADE * 0.6); f.src.x = _tip.x; f.src.y = _tip.y; f.src.z = _tip.z;
+    h.flare = Math.max(h.flare, 7 * k);
+    h.at('blade', _tip, 0, 0, BLADE);
+    for (let i = 0; i < 3; i++) {
+      const a = R(6.283), b = R(-0.5, 1.1), rr = R(0.7, 1.5), cx = Math.cos(a) * Math.cos(b) * rr, cy = Math.sin(b) * rr, cz = Math.sin(a) * Math.cos(b) * rr;
+      FX.add.spawn(_tip.x + cx, _tip.y + cy, _tip.z + cz, -cx * 5.5, -cy * 5.5, -cz * 5.5, 0.17, R(0.04, 0.08), 8, R(2.4, 4.4), 0.8, 0, 0);
+    }
+    if (!glinted && f.age > 0.2) { glinted = true; VFX.flare(_tip.x, _tip.y, _tip.z, 3, 1, 0.62, 0.25, 0.17, Math.sin(h.aimYaw), Math.cos(h.aimYaw), 1.4); }
+  };
+}
+
+/** The lance: fire from the point of the knight's blade to what it is aimed at, bursting on each thing it reaches. */
 export function emberLance(h: Hero): void {
-  const yaw = h.aimYaw, dx = Math.sin(yaw), dz = Math.cos(yaw), life = HOLD + 0.24;
+  const yaw = h.aimYaw, dx = Math.sin(yaw), dz = Math.cos(yaw), life = HOLD + DIES;
+  const hx = h.x, hz = h.z, inWay = Foes.along(h.x, h.y, h.z, yaw, LANCE + 1.2, 0.8);
   h.at('blade', _tip, 0, 0, BLADE);
-  const jet = VFX.spawn('jet', _tip.x + dx * LANCE / 2, _tip.y, _tip.z + dz * LANCE / 2, yaw, JW, JW, LANCE / 2, life);
-  jet.u.uCa.value.set(1.9, 0.3, 0.03); jet.u.uCb.value.set(9, 4.3, 1.3);
-  jet.tick = (f) => {
-    const t = f.age;
-    // it stays on the point of the blade while the knight holds the thrust
-    if (h.state === 'cast') { h.at('blade', _tip, 0, 0, BLADE); VFX.place(f, _tip.x + dx * LANCE / 2, Math.max(_tip.y, h.y + 0.5), _tip.z + dz * LANCE / 2, yaw, JW, JW, LANCE / 2); }
-    f.u.uK.value.set(LANCE, Math.min(LANCE, 0.4 + HEAD * t), Math.max(0, t - HOLD) * 38, 1.15 * (0.85 + 0.15 * Math.sin(t * 90)) * (1 - 0.5 * sat((t - HOLD) / 0.2)));
-    f.u.uK2.value.x = 26 * t;
+  let ax = _tip.x, ay = Math.max(_tip.y, h.y + 0.5), az = _tip.z;
+  const x0 = ax, y0 = ay, z0 = az;
+  // It is a line from the blade to what it hits. A thing that stands over the knight is struck where its body is, not
+  // between its legs, so the lance lifts toward the first thing in its way: which also lifts it clear of the knight's
+  // own back, for the eye behind him.
+  let rise = 0.07;
+  for (const q of inWay) if (q.f.alive) { rise = clamp((q.f.y + q.f.def.height * 0.55 - ay) / Math.max(2, q.d), -0.06, 0.4); break; }
+  const pitch = Math.atan(rise), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const bx = ax + dx * cp * LANCE, by = ay + sp * LANCE, bz = az + dz * cp * LANCE;
+  // (its box is set a little above its line: the flames stand taller over the core than they hang under it)
+  const ox = -sp * dx * LOFF, oy = cp * LOFF, oz = -sp * dz * LOFF;
+  const shaft = VFX.spawn('lance', ax, ay, az, yaw, LW, LH, LANCE / 2, life);
+  shaft.u.uCa.value.set(6.2, 4.2, 1.65);
+  let struck = 0, ended = false;
+  shaft.tick = (f) => {
+    const t = f.age, head = 0.5 + HEAD * t;
+    // it stays on the point of the blade while the knight holds the thrust, and on what it struck at the other end
+    if (h.state === 'cast' && t < HOLD) { h.at('blade', _tip, 0, 0, BLADE); ax = _tip.x; ay = Math.max(_tip.y, h.y + 0.5); az = _tip.z; }
+    // as it dies the fire lifts off its line, the far end of it most
+    const gone = sat((t - HOLD) / DIES), up = 0.85 * gone;
+    VFX.span(f, ax + ox, ay + oy + up * 0.4, az + oz, bx + ox, by + oy + up * 1.4, bz + oz, LW, LH);
+    const len = Math.hypot(bx - ax, by - ay, bz - az);
+    f.u.uK.value.set(len, Math.min(len + 1, head), Math.max(0, t - HOLD) * 30, (0.86 + 0.14 * Math.sin(t * 80)) * (1 - 0.35 * gone));
+    f.u.uK2.value.set(21 * t, gone, 11 * t, 0);
     // the fire bursts on each thing it reaches, in the order it reaches them
-    while (struck < inWay.length && inWay[struck].d <= 0.4 + HEAD * t) {
-      const e = inWay[struck++].f;
+    while (struck < inWay.length && inWay[struck].d <= head) {
+      const near = clamp(inWay[struck].d / 6, 0.45, 1), e = inWay[struck++].f;
       if (!e.alive) continue;
-      const ex = e.x - dx * e.r * 0.6, ez = e.z - dz * e.r * 0.6, ey = e.y + e.def.height * 0.55;
+      const first = !ended, big = e.r > 0.6, ex = e.x - dx * e.r * 0.6, ez = e.z - dz * e.r * 0.6, ey = e.y + e.def.height * 0.55;
       const died = e.take({ dmg: 70, harm: 'fire', push: 11, burn: 2.6 }, hx, hz, dx, dz) && !e.alive;
       // what it kills goes up with its own boiler; what stands takes the burst on its plate
-      if (!died) blast(ex, ey, ez, e.r > 0.6 ? 1.25 : 0.9, dx, dz);
-      Sound.at('blast', ex, ez, struck === 1 ? 1 : 0.6, R(0.9, 1.12));
-      if (struck === 1) Clock.hitstop(0.07);
+      if (!died) blast(ex, ey, ez, first ? (big ? 1.2 : 1) : 0.85, dx, dz);
+      // (the ball of fire is kept modest: it is marched, and costs by its size. The instant of the hit is a card of light, which costs nothing)
+      // (and smaller the nearer it is to the knight, who must not be lost behind it)
+      if (first) VFX.flare(ex, ey, ez, (big ? 7 : 3.4) * near, 1, 0.66, 0.3, 0.16, dx, dz, 1.3);
+      Sound.at('blast', ex, ez, first ? 1 : 0.6, R(0.9, 1.12));
+      if (first) Clock.hitstop(0.07);
+      ended = true;
     }
+    // with nothing in its way it still ends in something: the fire bursts where it runs out
+    if (!ended && head >= LANCE) { ended = true; blast(bx, by, bz, 1, dx, dz); Sound.at('blast', bx, bz, 0.5, R(1, 1.15)); }
   };
-  const hx = h.x, hz = h.z, inWay = Foes.along(h.x, h.y, h.z, yaw, LANCE + 1.2, 0.8);
-  let struck = 0;
-  jet.tick(jet, 0);
-  const x0 = _tip.x, z0 = _tip.z, y0 = _tip.y;
+  shaft.tick(shaft, 0);
   Sound.at('lance', h.x, h.z);
-  const sear = VFX.spawn('sear', x0 + dx * LANCE / 2, h.y, z0 + dz * LANCE / 2, yaw, 0.9, 0.4, LANCE / 2, 7.5);
-  sear.u.uK.value.set(LANCE, HEAD * 0.5, 0.15, 0); sear.u.uK2.value.x = 0.7;
-  // light: a hard flare at the blade, and the glow of the jet running out along it
+  const sear = VFX.spawn('sear', x0 + dx * LANCE / 2, h.y, z0 + dz * LANCE / 2, yaw, 1.7, 0.9, LANCE / 2, 7.5);
+  sear.u.uK.value.set(LANCE, HEAD * 0.5, 0.24, 1.7); sear.u.uK2.value.set(0.9, 1, 0, 0);
+  // light: a hard bloom at the blade, and the glow of the fire lying along the ground under it
+  VFX.flare(x0 + dx * 0.2, y0, z0 + dz * 0.2, 3, 1, 0.6, 0.24, 0.13, dx, dz, 1.1);
   VFX.flash(x0 + dx * 0.4, y0 + 0.2, z0 + dz * 0.4, 1, 0.55, 0.2, 44, 8, 0.5, { pow: 2, glow: 3 });
-  const run = VFX.flash(x0, y0 + 0.3, z0, 1, 0.5, 0.17, 30, 9, life + 0.15, { pow: 1.3, glow: 2.4 });
-  run.tick = (f) => { const d = Math.min(LANCE * 0.62, 2 + 40 * f.age); f.src.x = x0 + dx * d; f.src.z = z0 + dz * d; };
-  VFX.haze(x0 + dx * 2, y0, z0 + dz * 2, 1.6, 0.8, 1); VFX.haze(x0 + dx * 5, y0, z0 + dz * 5, 1.8, 0.7, 1.1);
+  const run = VFX.flash(x0, h.y + 1, z0, 1, 0.5, 0.17, 34, 10, life, { pow: 1.3, glow: 2.6 });
+  run.tick = (f) => { const d = Math.min(LANCE * 0.55, 1.5 + 40 * f.age); f.src.x = x0 + dx * d; f.src.z = z0 + dz * d; };
+  VFX.haze(x0 + dx * 2, y0, z0 + dz * 2, 1.7, 0.85, 1.3); VFX.haze((x0 + bx) / 2 + dx, (y0 + by) / 2, (z0 + bz) / 2 + dz, 2, 0.75, 1.5);
   VFX.punch(-dx, -dz, 6.5);
   h.flare = 9;
-  const n = FX.n(46);
+  // sparks thrown down its length, and cinders that hang along it and drift up after it has gone
+  const n = FX.n(46), ux = dx * cp, uz = dz * cp;
   for (let i = 0; i < n; i++) {
-    const d = R(LANCE * 0.85), v = R(5, 17), a = R(6.283), o = R(0.05, 0.22);
-    FX.add.spawn(x0 + dx * d + dz * Math.cos(a) * o, y0 + Math.sin(a) * o, z0 + dz * d - dx * Math.cos(a) * o, dx * v + RS(1.6), R(-0.6, 2.4), dz * v + RS(1.6), R(0.3, 0.8), R(0.03, 0.075), 7.5, R(2.2, 4), 0.7, 5, 2.4, -1000, 1);
+    const d = R(LANCE * 0.85), v = R(5, 17), a = R(6.283), o = R(0.08, 0.3 + 0.06 * d);
+    FX.add.spawn(x0 + ux * d + dz * Math.cos(a) * o, y0 + sp * d + Math.sin(a) * o, z0 + uz * d - dx * Math.cos(a) * o, ux * v + RS(1.8), sp * v + R(-0.6, 2.8), uz * v + RS(1.8), R(0.3, 0.8), R(0.03, 0.075), 7.5, R(2.2, 4), 0.7, 5, 2.4, -1000, 1);
+  }
+  for (let i = 0; i < n * 0.8; i++) {
+    const d = R(0.6, LANCE), a = R(6.283), o = R(0.1, 0.35 + 0.09 * d);
+    FX.add.spawn(x0 + ux * d + dz * Math.cos(a) * o, y0 + sp * d + Math.abs(Math.sin(a)) * o * 1.6, z0 + uz * d - dx * Math.cos(a) * o, RS(0.5) + ux * R(0, 1.5), R(0.5, 1.9), RS(0.5) + uz * R(0, 1.5), R(1.1, 2.6), R(0.035, 0.07), 6.5, 2.2, 0.5, -0.5, 0.7, -1000, 0.8);
   }
 }

@@ -1,8 +1,8 @@
 // Shader text for Faultline: the fissure as a mark on the ground (a throat seen in depth, something molten at the
-// bottom of it) and the fire that stands along it afterwards. Both know where the fissure runs from the same few
-// numbers, which faultline.ts also reads (see `wander` there): a run that wanders either side of a straight line, and
-// two forks that leave it near its far end.
-import { PUFF, PYRO, SKY_LIGHT } from './skybreak-pyro';
+// bottom of it), the light and low fire that stand along it, and the gouts it throws up where it breaks the surface.
+// The mark and the fire know where the fissure runs from the same few numbers, which faultline.ts also reads (see
+// `wander` there): a run that wanders either side of a straight line, and two forks that leave it near its far end.
+import { PUFF, PYRO } from './skybreak-pyro';
 
 // Along the box's own z is distance s from where the blade went in; across is its x. Both shaders carry:
 //   uK.x: the fissure's length (m), uK.y: how far it has torn so far (m)
@@ -46,7 +46,8 @@ vec4 mark(vec3 q, vec3 P, vec3 scn){
   float e = nr.x, ae = abs(e);
   // open behind the head, widest well behind it, and never the same width for long
   float taper = smoothstep(-.6, .7, s)*pow(sat((head - s)/3.2), .6);
-  float hw = .36*nr.y*taper*(.62 + .8*noise2(vec2(s*1.7, uSeed)));
+  // (and wider the farther it has run: the whole rupture is a wedge that opens away from the blade)
+  float hw = .3*nr.y*taper*(.62 + .8*noise2(vec2(s*1.7, uSeed)))*(1. + 1.1*sat(s/uK.x));
   // the ground either side: darkened, hairline breaks running off through it
   float band = (1. - smoothstep(hw + .1, hw + .8 + .7*noise2(g*1.6 + 4.), ae))*sat(taper*3.)*sat(nr.y*4.);
   float hair = (1. - smoothstep(.012, .075, breaks(g*2.3 + uSeed)))*band;
@@ -72,38 +73,65 @@ vec4 mark(vec3 q, vec3 P, vec3 scn){
   return vec4(add*uK.w, 1. - cover*uK.w*(1. - .7*lava));
 }`;
 
-// The fire along it. After the eruption a low wall of flame stands in the fissure: in patches, each its own height,
-// each tongue torn upward by noise and going from white at its root through orange to nothing, and the patches go
-// out one by one as the heat goes. Black smoke gathers over it, lit from beneath by what still burns, and shears
-// away as it climbs.
-//   uK: length (m), how far along it is alight (m), fire (1 at the eruption .. 0 out), smoke (0..1)
+// What stands in it. While the rupture runs and for a while after, the light of what is molten below stands in the wet
+// air over the throat: a low curtain of glare, taller toward the far end. It is given a little body of its own, so
+// that looked at along its length (from where the blade went in) it comes to a limit instead of adding up to white,
+// and looked at from the side it is still there. In it, a low fire: in patches, each its own height, each tongue torn
+// upward by noise and going from white at its root through orange to nothing, and the patches go out one by one as
+// the heat goes. Nothing here is smoke: what the rupture leaves is light.
+//   uK: length (m), how far along it is alight (m), fire (1 at the eruption .. 0 out), glare (0..1)
 //   uK2: half the box (m: across, up, along), seconds since the blow
-export const WALL = /* glsl */ `${PYRO}${PUFF}${SKY_LIGHT}${PATH}
+export const WALL = /* glsl */ `${PYRO}${PUFF}${PATH}
 void medium(vec3 p, out vec3 em, out vec3 sc, out vec3 ex){
   em = vec3(0.); sc = vec3(0.); ex = vec3(0.);
   float lx = p.x*uK2.x, y = p.y*uK2.y + uK2.y, s = p.z*uK2.z + uK.x*.5, t = uK2.w;
   if (s > uK.y || s < -.3 || y < -.02) return;
   vec2 nr = faultNear(lx, s);
-  float ae = abs(nr.x), F = uK.z;
+  float ae = abs(nr.x), F = uK.z, along = sat(s/uK.x);
   if (ae > 1.9 || nr.y <= 0.) return;
   float lit = smoothstep(0., 1.6, uK.y - s)*smoothstep(-.3, .5, s)*sqrt(nr.y);
+  float wide = .22 + .3*along + .16*y, tall = (.45 + 1.5*along)*(.35 + .65*uK.w);
+  float glare = exp(-ae*ae/(wide*wide) - y/tall)*uK.w*lit*(.7 + .6*grain(vec3(s*.8, y*1.3 - t*1.6, uSeed)));
+  if (glare > .004){ em = vec3(2.6, .72, .1)*glare; ex = vec3(glare*.55); }
   float stand = grain(vec3(s*.5, uSeed, t*.1)), part = grain(vec3(s*1.9 + 9., uSeed, t*.6));
   float alive = smoothstep(0., .2, stand - .8*(1. - F) + .12);
-  float H = (.25 + 1.75*F*stand + .55*F*part)*alive*lit, fire = 0.;
+  float H = (.25 + 1.5*F*stand + .5*F*part)*(.7 + .7*along)*alive*lit;
   if (H > .03 && y < H*1.25){
     float yy = y/H, n = puff(vec3(nr.x*2.3, y*1.5 - t*4.4, s*1.5) + uSeed);
     float wid = (.14 + .3*nr.y)*(1. - .7*yy);
-    fire = smoothstep(0., .4, 1. - ae/max(wid, .01) - yy*yy*.7 + (n - .42)*1.3)*smoothstep(1.2, .75, yy)*smoothstep(-.02, .08, y);
-    em = heatGlow((1.32 - 1.*yy)*(.6 + .6*n)*(.5 + .5*F))*fire*2.4*(.35 + .65*F);
-    ex = vec3(fire*.9);
+    float fire = smoothstep(0., .4, 1. - ae/max(wid, .01) - yy*yy*.7 + (n - .42)*1.3)*smoothstep(1.2, .75, yy)*smoothstep(-.02, .08, y);
+    em += heatGlow((1.32 - 1.*yy)*(.6 + .6*n)*(.5 + .5*F))*fire*2.4*(.35 + .65*F);
+    ex += vec3(fire*.9);
   }
-  float S = uK.w*lit;
-  if (S > .01 && y > .2){
-    float m = puff(vec3(nr.x*.85 + .3*y, y*.7 - t*1.15, s*.62) + uSeed*1.7);
-    float smoke = smoothstep(0., .35, 1. - ae/(.35 + .5*y) + (m - .5)*1.35 - smoothstep(1.5, 3.2, y))*smoothstep(.2, .9, y)*S*(.35 + .9*stand);
-    if (smoke > .003){
-      vec3 light = SKY_COL*(.1 + .5*smoothstep(.4, 2.6, y))*(.35 + .65*smoothstep(.1, .6, m)) + heatGlow(.55)*F*alive*exp(-y*1.2)*.7;
-      ex += vec3(smoke*2.6); sc = vec3(.09, .085, .08)*light*smoke*2.6;
-    }
-  }
+}`;
+
+// A gout: where the rupture breaks the surface it throws what is molten under it straight up, in a fan that opens
+// across the line of the tear and hardly along it. So from where the blade went in each one is a sheet facing the
+// eye, as broad as it is tall, and from the side a row of them is a fence of fire. It is made of jets: each keeps to
+// its own bearing out of the root (they are the ridges of a noise read round the root, so there is dark between
+// them), whole and near white where they leave the ground, torn into drops and gone to orange toward the head.
+// It is thrown, not burning: its head climbs in a few frames, and then it dies from the root upward and is gone.
+//   uK: how high it is thrown (m), how far up its head has got (0..1), how far up it has died from the root (0..1), heat (1.6 white)
+//   uK2: half the box (m: across, up, along), brightness
+export const GOUT = /* glsl */ `${PYRO}
+void medium(vec3 p, out vec3 em, out vec3 sc, out vec3 ex){
+  em = vec3(0.); sc = vec3(0.); ex = vec3(0.);
+  vec3 w = p*uK2.xyz; w.y += uK2.y;
+  float y = w.y/uK.x;
+  if (y < 0. || y > uK.y + .1) return;
+  float open = .12 + .88*pow(y, .75);
+  vec2 q = vec2(w.x/(uK2.x*open), w.z/(uK2.z*(.4 + .6*y)));
+  float rr = dot(q, q);
+  if (rr > 1.) return;
+  float deep = w.y + .22*uK.x, bearing = atan(w.x, deep), up = length(vec2(w.x, deep))/uK.x;
+  float a = grain(vec3(bearing*5.5 + uSeed, up*1.3 - uAge*3.2, w.z*.9 + uSeed));
+  float jet = pow(1. - abs(2.*a - 1.), 3.);
+  float torn = grain(vec3(bearing*17. - uSeed, up*6.5 - uAge*10., w.z*3.1));
+  float head = smoothstep(uK.y + .1, uK.y - .3, y), root = smoothstep(uK.z - .15, uK.z + .2, y);
+  float dens = smoothstep(.25 + .47*y, .82, jet + .34*(torn - .5)*(.4 + y) + .3*(1. - y)*(1. - rr))*(1. - rr)*head*root;
+  if (dens <= .002) return;
+  float temp = uK.w*(.95 - .62*y + .2*jet - .2*rr);
+  // (it has body enough that looking through several of them, one behind another, comes to a limit and not to white)
+  em = heatGlow(temp)*dens*uK2.w;
+  ex = vec3(dens*1.3);
 }`;

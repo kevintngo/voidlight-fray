@@ -1,18 +1,21 @@
 // Riftblade: the hero steps out of the world and back into it beside one mark after another, a single cut at each,
 // faster than the eye; then stands where they began with their back to all of it and puts the blade away. Only then
-// do the cuts land.
+// do the cuts open.
 //
-// The cast is a short film in five beats. The draw: low, the blade back at the hip, its light drawn out to a line,
-// and the world going dim. The flurry: six steps, slow enough that each cut is seen being made: a tear in the air from
-// where the hero was to where they are with their light left lying along it a moment, a figure of that light standing
-// an instant where they cut, the cut itself left hanging as a crescent, a line opened in the ground under it. The
-// return, and the slow turning of the blade to rest: a long held breath in which nothing is in the air but the six
-// cuts, while everything darkens and a rift opens, humming, through every mark. The click: the dark goes white, every
-// crescent with it, the rifts are torn the length of the fight, two more cross over all of it, and what they were
-// drawn across comes apart. And what is left after: motes, embers rising out of cuts in the stone that glow and cool.
+// It is staged to be watched from behind, as a short film in three beats, and the camera does not go with the hero:
+// it draws back once to hold the whole fight and the place they will come back to, and stays there until it is over.
+// The flurry: at each step a streak of the blade's own light is thrown from where the hero was to where they are and a
+// figure of that light is left standing where they were (the blade's colour is the hero's: follow it and they are
+// found), and the cut itself is left hanging across what was cut in the spell's colour: a white line with a crimson
+// edge, as long as the thing is tall, leaned over, chest high to over its head, so that it is long on the screen from
+// behind and from the side alike. Six of them, crossing. The held breath: the hero is back where they
+// began, the one thing the falling dark does not dim, turning the blade over, while every line shakes and brightens.
+// The click: every line opens at once, white from end to end, and what they were drawn across comes apart. And what
+// is left after: the lines closing crimson and breaking into beads, embers out of the cuts in the stone.
 import { Vector3 } from 'three';
 import { Sound } from '../audio/sound';
 import { Clock } from '../core/clock';
+import { Input } from '../core/input';
 import { HPI, PI, R, RS, TAU, clamp, damp, lerp, sat } from '../core/math';
 import { Lights, type LightSrc } from '../engine/lights';
 import { FX } from '../engine/particles';
@@ -25,13 +28,14 @@ import { Rubble } from '../vfx/rubble';
 import { VFX, type Fx } from '../vfx/stage';
 import { ripple } from '../vfx/voidstar';
 import { Land } from '../world/land';
-import { CUT, DIM, GHOST, GLINT, SCAR, TEAR } from './riftblade-glsl';
+import { CUT, DIM, GHOST, GLINT, LINE, SCAR, STREAK } from './riftblade-glsl';
 
 // (the dark is drawn before everything else on the stage: it dims the scene, and nothing that is drawn over it)
 VFX.make('riftdim', DIM, 1, -1);
-VFX.make('riftcut', CUT, 12, 12);
-VFX.make('rifttear', TEAR, 12, 9);
-VFX.volume('riftghost', GHOST, { steps: 20, pool: 10, order: 10 });
+VFX.make('riftline', LINE, 8, 12);
+VFX.make('riftstreak', STREAK, 8, 11);
+VFX.make('riftcut', CUT, 8, 12);
+VFX.volume('riftghost', GHOST, { steps: 20, pool: 8, order: 10 });
 VFX.decal('riftscar', SCAR, { pool: 10, order: 1 });
 VFX.make('riftglint', GLINT, 3, 13);
 
@@ -39,8 +43,15 @@ VFX.make('riftglint', GLINT, 3, 13);
 const MARKS = 6, DRAW = 0.22, STEP = 0.135, OUT = 0.03, BACK = DRAW + MARKS * STEP, HOLD = 0.65, CLICK = BACK + HOLD, DUR = CLICK + 0.5;
 /** How far round the hero looks for marks, how far round the aim counts as one fight, how far off the aim may be, and how much higher or lower a mark may stand. */
 const REACH = 11, KNOT = 6.2, AIM_NEAR = 2.6, AIM_FAR = 8.5, RISE = 1.5;
-/** The crescent's box: half its side in its own plane (the rift through the mark runs the whole of it), half its depth; and how high the cut is made from. */
-const SIDE = 4.3, DEEP = 0.28, SHOULDER = 1.22;
+/** The box of the blade's own sweep: half its side in its own plane, half its depth. */
+const SIDE = 4.3, DEEP = 0.28;
+/**
+ * The camera for the cast: how far back it stands to hold a whole fight (m; a player who already keeps it further
+ * off is left where they are), the most it may be drawn back by, and how far from the hero toward the fight it looks.
+ */
+const STAND_OFF = 10.8, BACK_MOST = 1.7, TOWARD = 0.3;
+/** The spell's own light: the white of a cut, and the crimson of its edge (as lights and sparks are given them). */
+const WHITE = [1, 0.84, 0.86] as const, CRIMSON = [1, 0.1, 0.2] as const;
 
 // ------------------------------------------------------------------ the body
 // One clip carries the whole cast. A clip cannot be changed part-way, so the six cuts are keyed into it on the same
@@ -113,47 +124,42 @@ keys.push(
 const FLURRY = clip(keys, DUR);
 
 // ------------------------------------------------------------------ the cuts
-/** How each cut's plane lies: its roll off level about the line to the mark (radians), whether the blade rises through it, and half the angle swept. */
-const PLANES = [
-  { roll: 0.2, rise: 0, half: 1.32 }, { roll: 0.42, rise: 0, half: 1.27 }, { roll: 1.12, rise: 1, half: 1.22 },
-  { roll: 1.38, rise: -1, half: 1.17 }, { roll: 0.72, rise: -1, half: 1.32 }, { roll: 0.1, rise: 0, half: 1.5 },
-];
+/**
+ * How each cut leans as the eye sees it: radians off level (negative: it falls to the right). Taken in order, so that
+ * the two a thing gets when it is visited twice cross on it, and no two of the six lie the same way.
+ */
+const TILTS = [0.62, -0.85, 1.2, -0.42, 0.95, -1.28];
 /** A place the flurry will cut: a machine, or a point on the ground. `side` is where round it the hero means to stand. */
 interface Spot { x: number; z: number; r: number; foe: Foe | null; side: number | null; off: number }
 interface Mark {
-  /** the point cut through, the way the hero faced it, the radius of the cut */
-  x: number; y: number; z: number; dx: number; dz: number; rad: number;
-  /** where the cut pivots (the hero's shoulder), and its plane: tangent, normal, the line out to the mark */
-  px: number; py: number; pz: number; X: Vector3; N: Vector3; Z: Vector3;
-  /** the line it opened in the ground */
-  gx: number; gz: number;
-  half: number; scar: Fx | null;
+  /** the point on the ground under what is cut, and the way the hero faced it */
+  x: number; y: number; z: number; dx: number; dz: number;
+  /** the two ends of the cut that hangs there (drawn from a to b), and its middle */
+  a: Vector3; b: Vector3; c: Vector3;
+  /** the way it runs over the ground, and how far each way the line under it goes */
+  gx: number; gz: number; len: number;
+  scar: Fx | null;
 }
 interface Run {
   h: Hero; x0: number; y0: number; z0: number; yaw0: number;
   spots: Spot[]; marks: Mark[];
+  /** where the camera holds: between where the hero began and the middle of the fight */
+  cam: { x: number; z: number };
   /** the step the hero has left for, and the last one they have been seen at */
   k: number; seen: number; back: boolean;
-  /** the cuts have landed; or the cast was broken off and they never will */
+  /** the cuts have opened; or the cast was broken off and they never will */
   landed: boolean; lost: boolean;
-  /** how near the landing is, 0..1, once the hero is back: the rifts open and the edges hum by it */
+  /** how near the opening is, 0..1, once the hero is back: the lines shake and brighten by it */
   ten: number;
-  /** once they have landed: how white it all still is, 1 falling to 0 in a few frames of the eye's own time (the world is held) */
+  /** once they have opened: how white it all still is, 1 falling to 0 in a few frames of the eye's own time (the world is held) */
   white: number;
-  /** where each tear closed */
-  tears: Array<[number, number, number]>;
 }
 let run: Run | null = null;
-/** The glow each hanging crescent throws on what is under it. They are kept and used again: a light has no way to be taken back. */
+/** The glow each hanging cut throws on what is under it. They are kept and used again: a light has no way to be taken back. */
 const GLOWS: LightSrc[] = [];
-for (let i = 0; i < MARKS; i++) { const s = Lights.add(0, -50, 0, 1, 1, 1, 0, 5.5, 0.12); s.on = 0; s.glow = 0.6; s.prio = 6; GLOWS.push(s); }
+for (let i = 0; i < MARKS; i++) { const s = Lights.add(0, -50, 0, 1, 1, 1, 0, 6, 0.12); s.on = 0; s.glow = 0.6; s.prio = 6; GLOWS.push(s); }
 
-const _a = new Vector3(), _b = new Vector3(), _s = new Vector3();
-/** Put an effect's box on axes of its own. */
-function lay(fx: Fx, x: number, y: number, z: number, X: Vector3, Y: Vector3, Z: Vector3, hx: number, hy: number, hz: number): void {
-  const m = fx.mesh.matrix.makeBasis(X, Y, Z).scale(_s.set(hx, hy, hz)).setPosition(x, y, z);
-  fx.mesh.matrixWorld.copy(m); fx.u.uInv.value.copy(m).invert();
-}
+const _a = new Vector3(), _b = new Vector3();
 /** The colour a blade's wake cools to: its own, deepened (ember goes to blood, cold cyan to a deep blue). */
 const deep = (g: readonly [number, number, number]): [number, number, number] => [g[0] * g[0] * 0.95 + 0.04, g[1] * g[1] * 0.3, g[2] * g[2] * 1.05 + 0.02];
 
@@ -184,7 +190,7 @@ function plan(h: Hero): Spot[] {
     for (let i = 0; spots.length < MARKS; i++) spots.push({ ...spots[i] });
   } else {
     // too few to make a flurry of: the rest is cut out of the air about the aim, on the points of a star, so that
-    // the tears between them cross at its heart and the cuts close round it
+    // the steps between them cross at its heart and the cuts close round it
     const n = MARKS - spots.length, turn = Math.atan2(ax - h.x, az - h.z) + PI, skip = n % 2 ? (n - 1) / 2 : n / 2 - 1;
     for (let j = 0; j < n; j++) {
       const i = n === 6 ? [0, 3, 1, 4, 2, 5][j] : (j * skip) % n, a = turn + (i / n) * TAU + 0.3;
@@ -194,7 +200,7 @@ function plan(h: Hero): Spot[] {
   return spots;
 }
 
-/** The hero steps out of the world toward mark `k`: a figure of light left standing, and a tear to wherever they come out. */
+/** The hero steps out of the world toward mark `k`: a figure of light left standing, and a streak to wherever they come out. */
 function leave(r: Run, k: number): void {
   const h = r.h, fx = h.x, fy = h.y, fz = h.z, fyaw = h.yaw, s = r.spots[k];
   if (s.foe?.alive) { s.x = s.foe.x; s.z = s.foe.z; }
@@ -208,77 +214,69 @@ function leave(r: Run, k: number): void {
   if (!ok) { h.warp(fx, fz); return; }
   h.yaw = Math.atan2(s.x - h.x, s.z - h.z);
   ghost(h, fx, fy, fz, fyaw, h.x - fx, h.z - fz);
-  tear(r, fx, fy + 1.05, fz, h.x, h.y + 1.05, h.z, h.kind.glow);
-  const m = mark(h, s, k, D);
-  r.marks[k] = m;
+  streak(h, fx, fy + 1.15, fz, h.x, h.y + 1.15, h.z);
+  r.marks[k] = mark(h, s, k);
 }
 
-/** Work out the plane of cut `k` from where the hero now stands. */
-function mark(h: Hero, s: Spot, k: number, D: number): Mark {
-  const P = PLANES[k], dx = Math.sin(h.yaw), dz = Math.cos(h.yaw);
-  // rolled about the line to the mark, to whichever side shows the camera more of its face; never edge on to it
-  const lean = CAM.fwd.x * -dz + CAM.fwd.z * dx, sign = lean * CAM.fwd.y >= 0 ? 1 : -1;
-  let roll = P.roll;
-  const face = (q: number): number => Math.abs(Math.cos(q) * CAM.fwd.y + sign * Math.sin(q) * lean);
-  while (roll > 0.15 && face(roll) < 0.36) roll -= 0.12;
-  const sn = Math.sin(roll) * sign, N = new Vector3(-dz * sn, Math.cos(roll), dx * sn), Z = new Vector3(dx, 0, dz), X = new Vector3().crossVectors(N, Z);
-  // the ground takes a line along the plane where the plane is steep, and under the arc where it is flat
-  let gx = N.z, gz = -N.x;
-  if (Math.hypot(gx, gz) < 0.4) { gx = X.x; gz = X.z; }
-  const gl = Math.hypot(gx, gz) || 1;
+/**
+ * Work out where cut `k` hangs. It runs across the picture as the eye has it now (so it is as long on the screen as
+ * it is in the air), leaned off level by its tilt, and a little toward or away from the eye so that from the side it
+ * is no shorter; as long as the thing it crosses is tall, and never into the ground.
+ */
+function mark(h: Hero, s: Spot, k: number): Mark {
+  const tall = s.foe ? s.foe.def.height : 2.6, tilt = TILTS[k], len = clamp(tall * 1.15, 4.6, 7.5), y = h.groundAt(s.x, s.z);
+  const rl = Math.hypot(CAM.right.x, CAM.right.z) || 1, rx = CAM.right.x / rl, rz = CAM.right.z / rl, ct = Math.cos(tilt), lean = (k % 2 ? -0.32 : 0.32) * ct;
+  // (the flat way the eye looks is the right turned a quarter round)
+  const u = new Vector3(rx * ct + rz * lean, Math.sin(tilt), rz * ct - rx * lean).normalize();
+  // the stroke goes the way the hero's arm does: one way, then back
+  if (k % 2) u.negate();
+  const c = new Vector3(s.x, y + Math.max(clamp(tall * 0.55, 1.5, 3.3), Math.abs(u.y) * len * 0.5 + 0.35), s.z);
+  let gx = u.x, gz = u.z;
+  const gl = Math.hypot(gx, gz);
+  if (gl < 0.25) { gx = rx; gz = rz; } else { gx /= gl; gz /= gl; }
   return {
-    x: s.x, y: h.groundAt(s.x, s.z), z: s.z, dx, dz, rad: D + 0.08, px: h.x, py: h.y + SHOULDER, pz: h.z, X, N, Z, gx: gx / gl, gz: gz / gl,
-    // a rising cut sweeps toward the plane's upper side, a falling one away from it
-    half: P.half * (P.rise ? (P.rise * X.y >= 0 ? 1 : -1) : k % 2 ? -1 : 1), scar: null,
+    x: s.x, y, z: s.z, dx: Math.sin(h.yaw), dz: Math.cos(h.yaw), a: c.clone().addScaledVector(u, -len * 0.5), b: c.clone().addScaledVector(u, len * 0.5), c,
+    gx, gz, len: clamp(len * 0.5 * Math.max(gl, 0.3), 1.3, 2.8), scar: null,
   };
 }
 
-/** A point on a cut's arc, `a` radians round from its middle, `out` metres beyond it. */
-function onArc(m: Mark, a: number, out: number, v: Vector3): Vector3 {
-  const c = Math.cos(a) * (m.rad + out), s = Math.sin(a) * (m.rad + out);
-  return v.set(m.px + m.Z.x * c + m.X.x * s, m.py + m.Z.y * c + m.X.y * s, m.pz + m.Z.z * c + m.X.z * s);
-}
+/** A point of a cut, `u` of the way along it (0..1). */
+const onLine = (m: Mark, u: number, v: Vector3): Vector3 => v.lerpVectors(m.a, m.b, u);
 
-/** How far each way along the ground a cut's line runs. */
-const scarLen = (m: Mark): number => 1.7 + 0.3 * m.rad;
-
-/** The hero is seen again, at the end of the cut: the crescent it leaves, the line in the ground, the first small hurt. */
+/** The hero is seen again, at the end of the cut: the line it leaves hanging, the mark in the ground, the first small hurt. */
 function arrive(r: Run, k: number): void {
   const h = r.h, m = r.marks[k];
   if (!m) return;
-  const g = h.kind.glow, dp = deep(g), A = Math.abs(m.half), dir = m.half > 0 ? 1 : -1, light = GLOWS[k];
-  const f = VFX.spawn('riftcut', m.px, m.py, m.pz, 0, SIDE, DEEP, SIDE, 4.4);
-  f.u.uK.value.set(m.rad, A, dir, SIDE); f.u.uK2.value.set(-1, 0, 1, 0);
-  f.u.uCa.value.set(g[0] * 2.6, g[1] * 2.6, g[2] * 2.6); f.u.uCb.value.set(dp[0] * 1.6, dp[1] * 1.6, dp[2] * 1.6);
+  const g = h.kind.glow, light = GLOWS[k], ux = m.b.x - m.a.x, uy = m.b.y - m.a.y, uz = m.b.z - m.a.z, ul = Math.hypot(ux, uy, uz);
+  const f = VFX.spawn('riftline', m.c.x, m.c.y, m.c.z, 0, 1, 1, 1, 4.4);
+  f.u.uCa.value.copy(m.a); f.u.uCb.value.copy(m.b); f.u.uK.value.set(-1, 0, 1, 0.05);
+  // (its box runs a little past both ends, and is wide only for as long as the opening needs)
+  const box = (wide: number): void => { VFX.span(f, m.a.x - ux * 0.25, m.a.y - uy * 0.25, m.a.z - uz * 0.25, m.b.x + ux * 0.25, m.b.y + uy * 0.25, m.b.z + uz * 0.25, wide, wide); };
+  box(0.55);
   let landAt = -1, lostAt = -1;
   f.tick = (c) => {
-    const t = c.age;
-    // it opens a little and lifts while it hangs, as smoke would
-    const drift = 0.1 * (1 - Math.exp(-t * 1.4));
-    lay(c, m.px + m.N.x * drift * 0.4, m.py + drift * 0.7, m.pz + m.N.z * drift * 0.4, m.X, m.N, m.Z, SIDE, DEEP, SIDE);
-    c.u.uK2.value.w = drift * 0.7; c.u.uK2.value.y = r.landed ? r.white : r.ten;
+    const t = c.age, K = c.u.uK.value;
+    K.y = r.ten;
     if (!r.landed && !r.lost && (h.ab !== riftblade || h.state !== 'cast')) r.lost = true;      // the cast went away under it
-    if (r.landed && landAt < 0) landAt = t;
+    if (r.landed && landAt < 0) { landAt = t; box(1.5); }
     if (r.lost && lostAt < 0) lostAt = t;
-    if (landAt >= 0) { c.u.uK2.value.x = t - landAt; if (t - landAt > 1.15) VFX.kill(c); }
-    else if (lostAt >= 0) { c.u.uK2.value.z = Math.max(0, 1 - (t - lostAt) / 0.4); if (t - lostAt > 0.4) VFX.kill(c); }
-    // what it lights: hard as it is drawn, a steady glow while it waits that shakes as the landing nears, and white
-    // for an instant when it lands
-    const left = landAt >= 0 ? Math.max(0, 1 - (t - landAt) * 1.6) : lostAt >= 0 ? c.u.uK2.value.z : 1;
-    const more = landAt >= 0 ? (12 + 30 * r.white) * Math.exp(-(t - landAt) * 8) : 5 * r.ten * (0.7 + 0.3 * Math.sin(t * 64));
-    light.i = (3.2 + 15 * Math.exp(-t * 9) + 0.5 * Math.sin(t * 31) + more) * left; light.on = left > 0.01 && c.age < c.life - 0.05 ? 1 : 0;
+    if (landAt >= 0) { K.x = t - landAt; if (t - landAt > 1.3) VFX.kill(c); }
+    else if (lostAt >= 0) { K.z = Math.max(0, 1 - (t - lostAt) / 0.4); if (t - lostAt > 0.4) VFX.kill(c); }
+    // what it lights: hard as it is drawn, a steady glow while it waits that shakes as the opening nears, and white
+    // for an instant when it opens
+    const left = landAt >= 0 ? Math.max(0, 1 - (t - landAt) * 1.3) : lostAt >= 0 ? K.z : 1;
+    const more = landAt >= 0 ? (10 + 24 * r.white) * Math.exp(-(t - landAt) * 8) : 6 * r.ten * (0.7 + 0.3 * Math.sin(t * 64));
+    light.i = (4 + 16 * Math.exp(-t * 9) + 0.5 * Math.sin(t * 31) + more) * left; light.on = left > 0.01 && c.age < c.life - 0.05 ? 1 : 0;
   };
-  lay(f, m.px, m.py, m.pz, m.X, m.N, m.Z, SIDE, DEEP, SIDE);
-  onArc(m, 0, -0.3, _a);
-  light.x = _a.x; light.y = Math.max(_a.y, m.y + 0.5); light.z = _a.z; light.r = 0.35 + 0.65 * g[0]; light.g = 0.35 + 0.65 * g[1]; light.b = 0.35 + 0.65 * g[2]; light.i = 18; light.on = 1;
-  // the glint of the edge as it stops, streaked the way it was going
-  onArc(m, A * 0.75 * dir, 0, _a); onArc(m, A * 0.75 * dir + 0.1 * dir, 0, _b).sub(_a);
-  VFX.flare(_a.x, _a.y, _a.z, 3.2, 0.6 + 0.4 * g[0], 0.6 + 0.4 * g[1], 0.6 + 0.4 * g[2], 0.16, _b.x, _b.z, 1.25);
+  light.x = m.c.x; light.y = Math.min(m.c.y, m.y + 1.6); light.z = m.c.z; light.r = 1; light.g = 0.3; light.b = 0.38; light.i = 20; light.on = 1;
+  // the blade's own sweep where the hero stands, in its own colour: it is how the eye finds them at each mark
+  crescent(h, 1.2, h.yaw, 2.1, 1.25, k % 2 ? -1 : 1, 0.3, 1.1);
+  // the glint of the edge as it stops, at the far end of the stroke
+  VFX.flare(m.b.x, m.b.y, m.b.z, 2.6, WHITE[0], WHITE[1], WHITE[2], 0.16, ux, uz, 1.2);
   // the ground under it
-  const len = scarLen(m);
-  Land.rend(m.x - m.gx * len, m.z - m.gz * len, m.x + m.gx * len, m.z + m.gz * len, 0.16, 0.5, 0);
-  const sc = m.scar = VFX.spawn('riftscar', m.x, m.y, m.z, Math.atan2(m.gx, m.gz), 0.7, 0.5, len, 8.5);
-  sc.u.uCa.value.set(g[0], g[1], g[2]); sc.u.uK.value.set(0.3, len, 1, 1);
+  Land.rend(m.x - m.gx * m.len, m.z - m.gz * m.len, m.x + m.gx * m.len, m.z + m.gz * m.len, 0.16, 0.5, 0);
+  const sc = m.scar = VFX.spawn('riftscar', m.x, m.y, m.z, Math.atan2(m.gx, m.gz), 0.7, 0.5, m.len, 8.5);
+  sc.u.uCa.value.set(g[0], g[1], g[2]); sc.u.uK.value.set(0.3, m.len, 1, 1);
   let hotAt = -1;
   sc.tick = (c, dt) => {
     if (r.landed && hotAt < 0) { hotAt = c.age; c.u.uK.value.w = 0; }
@@ -286,7 +284,7 @@ function arrive(r: Run, k: number): void {
     c.u.uK.value.x = hotAt < 0 ? 0.05 + 0.3 * Math.exp(-c.age * 6) + 0.3 * r.ten : 2.2 * Math.exp(-a * 1.7) + 0.42 * Math.exp(-a * 0.5);
     // embers out of it while it cools
     if (hotAt >= 0 && a < 3 && R() < dt * 18 * (1 - a / 3)) {
-      const u = RS(len * 0.9);
+      const u = RS(m.len * 0.9);
       FX.add.spawn(m.x + m.gx * u + RS(0.05), m.y + 0.05, m.z + m.gz * u + RS(0.05), RS(0.25), R(0.5, 1.8), RS(0.25), R(0.5, 1.3), R(0.02, 0.045), 0.8 + g[0] * 4.5, 0.3 + g[1] * 4, 0.3 + g[2] * 4, -0.5, 1);
     }
   };
@@ -295,24 +293,23 @@ function arrive(r: Run, k: number): void {
   Foes.circle(m.x, m.y, m.z, 1.1, { dmg: 17, harm: 'steel', push: 0.6 });
   Sound.at('riftblade_slash', m.x, m.z, 0.9, 0.9 + 0.04 * k + R(0.08));
   h.flare = 8;
-  // sparks off the edge, thrown the way the blade went
-  const n = FX.n(14);
-  for (let i = 0; i < n; i++) {
-    const a = RS(A * 0.9), v = R(2, 9) * dir;
-    onArc(m, a, RS(0.05), _a); onArc(m, a + 0.1, 0, _b).sub(_a).normalize();
-    FX.add.spawn(_a.x, _a.y, _a.z, _b.x * v + RS(0.8), _b.y * v + R(0, 1.4), _b.z * v + RS(0.8), R(0.18, 0.5), R(0.025, 0.055), 1.5 + g[0] * 6, 1.5 + g[1] * 5, 1.5 + g[2] * 5, 6, 2.4);
+  // sparks off the line, thrown the way the stroke went
+  for (let i = FX.n(12); i > 0; i--) {
+    const v = R(2, 9) / ul, red = i % 3 === 0;
+    onLine(m, R(0.15, 1), _a);
+    FX.add.spawn(_a.x, _a.y, _a.z, ux * v + RS(0.8), uy * v + R(0, 1.2), uz * v + RS(0.8), R(0.18, 0.5), R(0.025, 0.055), red ? 4.5 : 5.5, red ? 0.3 : 3.6, red ? 0.6 : 3.8, 6, 2.4);
   }
 }
 
 /**
- * A level crescent of the blade's light left hanging where a cut went, for another spell's cut to borrow: `up` metres
- * off the ground, facing `yaw`, `rad` metres out (3.6 at most), swept through `half` radians either side toward
- * `dir` (1 or -1). It opens and thins over `life` seconds.
+ * A level crescent of the blade's light left hanging where a cut went, for a spell's cut to leave: `up` metres off the
+ * ground, facing `yaw`, `rad` metres out (3.6 at most), swept through `half` radians either side toward `dir` (1 or
+ * -1). It opens and thins over `life` seconds.
  */
 export function crescent(h: Hero, up: number, yaw: number, rad: number, half: number, dir: number, life: number, bright = 1): void {
   const g = h.kind.glow, dp = deep(g), k = 2.3 * bright;
   const f = VFX.spawn('riftcut', h.x, h.y + up, h.z, yaw, SIDE, DEEP, SIDE, life);
-  f.u.uK.value.set(rad, half, dir, SIDE); f.u.uK2.value.set(-2, 0, 1, 0);      // (-2: a cut with no rift through it)
+  f.u.uK.value.set(rad, half, dir, SIDE); f.u.uK2.value.set(0, 0, 1, 0);
   f.u.uCa.value.set(g[0] * k, g[1] * k, g[2] * k); f.u.uCb.value.set(dp[0] * 1.5, dp[1] * 1.5, dp[2] * 1.5);
   f.tick = (c) => { const u = c.age / life; c.u.uK2.value.z = 1 - sat((u - 0.3) / 0.7); c.u.uK2.value.w = 0.3 * u; };
 }
@@ -326,23 +323,15 @@ function ghost(h: Hero, x: number, y: number, z: number, yaw: number, wx: number
   for (let i = 0; i < FX.n(3); i++) FX.soft.spawn(x + RS(0.2), y + R(0.1, 0.9), z + RS(0.2), (wx / l) * R(0.5, 2) + RS(0.4), R(0.2, 0.9), (wz / l) * R(0.5, 2) + RS(0.4), R(0.4, 0.8), R(0.5, 0.9), 0.02, 0.008, 0.035, -0.2, 2.2);
 }
 
-/**
- * The tear from a to b, and the light (colour `g`) left lying along it. `wide`, if given, is half its width in metres
- * (else it is as wide as a step is long); it heals in `heal` seconds and the light is gone in `life`. It is drawn from
- * a to b in `draw` seconds, or from its middle outward if that is negative.
- */
-function tear(r: Run, ax: number, ay: number, az: number, bx: number, by: number, bz: number, g: readonly [number, number, number], wide = 0, heal = 0.36, life = 0.6, bright = 1, draw = 0.05): void {
-  const pad = 1.6 + wide * 3.5, mx = (ax + bx) / 2, my = (ay + by) / 2, mz = (az + bz) / 2;
-  const f = VFX.spawn('rifttear', mx, my, mz, 0, Math.abs(bx - ax) / 2 + pad, Math.abs(by - ay) / 2 + pad, Math.abs(bz - az) / 2 + pad, life);
-  f.u.uCa.value.set(ax, ay, az); f.u.uCb.value.set(bx, by, bz);
-  f.u.uK.value.set(wide || 0.3 + 0.016 * Math.hypot(bx - ax, bz - az), draw, R(100), heal);
-  f.u.uK2.value.set(g[0] * (wide ? 1.4 : 1) + 0.1, g[1] * (wide ? 1.4 : 1) + 0.1, g[2] * (wide ? 1.4 : 1) + 0.1, bright);
-  r.tears.push([mx, my, mz]);
-  // motes pulled along it after the hero: the blade's light, and a few the colour of the tear
-  const n = FX.n(wide ? 22 : 8), dx = bx - ax, dz = bz - az;
-  for (let i = 0; i < n; i++) {
-    const u = R(), red = i % 3 === 0;
-    FX.add.spawn(ax + dx * u + RS(0.12), ay + RS(0.3), az + dz * u + RS(0.12), dx * R(0.6, 1.8), R(-0.3, 0.5), dz * R(0.6, 1.8), R(0.16, 0.36), R(0.025, 0.05), red ? 2.4 : 0.6 + g[0] * 3, red ? 0.18 : 0.6 + g[1] * 3, red ? 0.5 : 0.6 + g[2] * 3, 0, 3);
+/** The step from a to b: a streak of the blade's light thrown across, gone in `life` seconds; and motes pulled along it after the hero. */
+function streak(h: Hero, ax: number, ay: number, az: number, bx: number, by: number, bz: number, life = 0.4, wide = 0.09): void {
+  const f = VFX.spawn('riftstreak', ax, ay, az, 0, 1, 1, 1, life), g = h.kind.glow;
+  VFX.span(f, ax, ay, az, bx, by, bz, 0.65, 0.65);
+  f.u.uCa.value.set(ax, ay, az); f.u.uCb.value.set(bx, by, bz); f.u.uK.value.set(0.045, wide, R(100), 1); f.u.uK2.value.set(g[0] * 1.6 + 0.1, g[1] * 1.6 + 0.1, g[2] * 1.6 + 0.1, 0);
+  const dx = bx - ax, dz = bz - az;
+  for (let i = FX.n(7); i > 0; i--) {
+    const u = R();
+    FX.add.spawn(ax + dx * u + RS(0.12), ay + RS(0.3), az + dz * u + RS(0.12), dx * R(0.6, 1.8), R(-0.3, 0.5), dz * R(0.6, 1.8), R(0.16, 0.36), R(0.025, 0.05), 0.6 + g[0] * 3, 0.6 + g[1] * 3, 0.6 + g[2] * 3, 0, 3);
   }
 }
 
@@ -359,42 +348,35 @@ function glint(h: Hero, life: number, from: number, to: number, bright: (t: numb
   f.tick(f, 0);
 }
 
-/** The blade clicks home: every cut lands at once. */
+/** The blade clicks home: every cut opens at once. */
 function land(r: Run): void {
   if (r.landed || r.lost) return;
   r.landed = true;
-  const h = r.h, g = h.kind.glow, wr = 0.55 + 0.45 * g[0], wg = 0.55 + 0.45 * g[1], wb = 0.55 + 0.45 * g[2];
+  const h = r.h, g = h.kind.glow;
   const hot: [number, number, number] = [1.2 + g[0] * 5, 1.2 + g[1] * 4, 1.2 + g[2] * 4];
   let hits = 0, cx = 0, cz = 0, n = 0;
   for (const m of r.marks) {
     if (!m) continue;
-    const A = Math.abs(m.half), dir = m.half > 0 ? 1 : -1;
+    const ux = m.b.x - m.a.x, uy = m.b.y - m.a.y, uz = m.b.z - m.a.z, ul = Math.hypot(ux, uy, uz);
     cx += m.x; cz += m.z; n++;
     // thrown off the side the hero cut it from
     hits += Foes.circle(m.x - m.dx * 0.5, m.y, m.z - m.dz * 0.5, 1.8, { dmg: 88, harm: 'steel', push: 9.5 }, 0.15);
-    // a cross of light through the mark, its long arm along the cut
-    VFX.flare(m.x, m.y + 1, m.z, 6, wr, wg, wb, 0.45, m.gx, m.gz, 1);
-    // a fan of sparks both ways along the cut, in its plane
-    const sp = FX.n(38);
-    for (let i = 0; i < sp; i++) {
-      const a = RS(A), way = (i & 1 ? 1 : -1) * dir, v = R(4, 17);
-      onArc(m, a, RS(0.08), _a); onArc(m, a + 0.1, 0.05 * v * 0.1, _b).sub(_a).normalize();
-      const w = i % 3 === 0 ? 5 : 0;
-      FX.add.spawn(_a.x, _a.y, _a.z, _b.x * v * way + m.N.x * RS(1.6), _b.y * v * way + R(0, 2.2) + m.N.y * RS(1.6), _b.z * v * way + m.N.z * RS(1.6), R(0.25, 0.8), R(0.03, 0.07), 2 + g[0] * 7 + w, 2 + g[1] * 6 + w, 2 + g[2] * 6 + w, 8, 1.8);
+    // sparks both ways along the cut and out of its lips, most from its middle
+    for (let i = FX.n(30); i > 0; i--) {
+      const way = i & 1 ? 1 : -1, v = (R(3, 15) * way) / ul, red = i % 3 === 0;
+      onLine(m, 0.5 + RS(0.5) * R(), _a);
+      FX.add.spawn(_a.x, _a.y, _a.z, ux * v + RS(2.2), uy * v + R(-0.6, 2.4), uz * v + RS(2.2), R(0.25, 0.8), R(0.03, 0.07), red ? 6 : 7, red ? 0.35 : 4.8, red ? 0.8 : 5, 8, 1.8);
     }
-    // what is left of the crescent: motes that hang where it was and drift up, and a few the colour of blood
-    const mo = FX.n(22);
-    for (let i = 0; i < mo; i++) {
-      onArc(m, RS(A), R(-0.5, 0.35), _a);
-      const red = i % 4 === 0;
-      FX.add.spawn(_a.x, _a.y, _a.z, RS(0.35) + m.N.x * RS(0.6), R(0.1, 0.7), RS(0.35) + m.N.z * RS(0.6), R(0.9, 2.3), R(0.025, 0.05), red ? 2.6 : g[0] * 3.2, red ? 0.07 : g[1] * 3.2, red ? 0.12 : g[2] * 3.2, -0.25, 0.9);
+    // what is left of it: motes that hang where it was and drift up, the colour of its edge
+    for (let i = FX.n(16); i > 0; i--) {
+      onLine(m, R(), _a);
+      FX.add.spawn(_a.x + RS(0.15), _a.y + RS(0.15), _a.z + RS(0.15), RS(0.4), R(0.1, 0.7), RS(0.4), R(0.9, 2.1), R(0.025, 0.05), i % 4 ? 2.8 : 3, i % 4 ? 0.12 : 2.2, i % 4 ? 0.3 : 2.3, -0.25, 0.9);
     }
     // the ground along the cut: driven deeper and lit from inside, and what breaks out of it thrown both ways along it
-    const len = scarLen(m);
-    Land.rend(m.x - m.gx * len, m.z - m.gz * len, m.x + m.gx * len, m.z + m.gz * len, 0.2, 0.9, 0.8);
+    Land.rend(m.x - m.gx * m.len, m.z - m.gz * m.len, m.x + m.gx * m.len, m.z + m.gz * m.len, 0.2, 0.9, 0.8);
     for (const way of [1, -1]) {
       const wx = m.gx * way, wz = m.gz * way;
-      FX.sparks(m.x, m.y + 0.5, m.z, wx, 0.25, wz, 14, 15, 0.45, m.y, 1.4, hot);
+      FX.sparks(m.x, m.y + 0.5, m.z, wx, 0.25, wz, 10, 15, 0.45, m.y, 1.4, hot);
       Rubble.burst(m.x + wx * 0.5, m.y + 0.05, m.z + wz * 0.5, 3, { speed: 5.6, up: 0.6, size: 0.14, heat: 0.45, dirX: wx, dirZ: wz, spread: 0.5, life: 5 });
       FX.dust(m.x + wx * 0.6, m.y, m.z + wz * 0.6, 1, wx, wz);
     }
@@ -404,23 +386,14 @@ function land(r: Run): void {
   let spread = 0;
   for (const m of r.marks) if (m) spread = Math.max(spread, Math.hypot(m.x - cx, m.z - cz));
   const y0 = r.y0;
-  // one light for all of it, hard and white, and the blade's own colour after it, a long while going
+  // one light for all of it, hard and nearly white, for the wet ground to give back; and the crimson after it, a long while going
   r.white = 1;
-  VFX.flash(cx, y0 + 2.4, cz, 0.92, 0.84, 1, 50, 17, 0.55, { pow: 2.2, glow: 2 }).tick = (f) => { f.src.i *= 0.24 + 0.76 * r.white; };
-  VFX.flash(cx, y0 + 1.2, cz, wr, wg, wb, 9, 9, 2.8, { pow: 1.4, glow: 1.6 });
-  // two last rifts across the whole of it, crossed as the eye sees them
-  const L = clamp(spread + 4.2, 5.5, 9), ul = Math.hypot(CAM.fwd.x, CAM.fwd.z) || 1;
-  for (const sgn of [1, -1]) {
-    let ex = CAM.right.x * sgn + (CAM.fwd.x / ul) * 1.2, ez = CAM.right.z * sgn + (CAM.fwd.z / ul) * 1.2;
-    const el = Math.hypot(ex, ez); ex /= el; ez /= el;
-    tear(r, cx - ex * L, y0 + 1.25, cz - ez * L, cx + ex * L, y0 + 1.25, cz + ez * L, g, 0.46, 0.55, 1.05, 2.2, -0.0024);
-  }
+  VFX.flash(cx, y0 + 2.6, cz, WHITE[0], WHITE[1], WHITE[2], 46, 17, 0.5, { pow: 2.2, glow: 2 }).tick = (f) => { f.src.i *= 0.3 + 0.7 * r.white; };
+  VFX.flash(cx, y0 + 1.4, cz, CRIMSON[0], CRIMSON[1] + 0.15, CRIMSON[2] + 0.15, 9, 10, 2.4, { pow: 1.4, glow: 1.6 });
   // the ground answers: a ring running out from the middle of it, the dust of it, the air shaking over it
-  ripple(cx, y0, cz, 1.5, 1.3, 0.3 + g[0], 0.3 + 0.8 * g[1], 0.3 + g[2]);
-  FX.dust(cx, y0, cz, 2.6); FX.dustRing(cx, y0, cz, Math.min(spread, 3) + 1.2, 7, 1.3); FX.dustRing(cx, y0, cz, spread + 3.2, 9, 1);
+  ripple(cx, y0, cz, 1.5, 1.3, 1.1, 0.4, 0.5);
+  FX.dust(cx, y0, cz, 2.2); FX.dustRing(cx, y0, cz, Math.min(spread, 3) + 1.2, 6, 1.2); FX.dustRing(cx, y0, cz, spread + 3.2, 8, 0.9);
   VFX.haze(cx, y0 + 0.6, cz, spread + 2.5, 0.3, 1.6);
-  // dark smoke curling where each tear closed
-  for (const t of r.tears) for (let i = 0; i < FX.n(3); i++) FX.soft.spawn(t[0] + RS(0.8), t[1] + RS(0.3), t[2] + RS(0.8), RS(0.5), R(0.15, 0.6), RS(0.5), R(0.9, 1.7), R(0.6, 1.2), 0.03, 0.012, 0.05, -0.15, 1.2);
   Sound.at('riftblade_burst', cx, cz, 1);
   if (hits) Sound.at('mech_hit_heavy', cx, cz, 0.8, R(0.9, 1.05));
   Clock.hitstop(hits ? 0.17 : 0.09);
@@ -429,8 +402,8 @@ function land(r: Run): void {
 
 /** The dark over everything while the cuts wait, deepest in the held breath; at the click it is all given back at once. */
 function dusk(r: Run, x: number, y: number, z: number): void {
-  const g = r.h.kind.glow, f = VFX.spawn('riftdim', x, y, z, 0, 90, 0.05, 90, DUR + 1.8);
-  f.u.uCa.value.set(x, y + 1, z); f.u.uCb.value.set(0.8 + 0.2 * g[0], 0.72 + 0.2 * g[1], 0.9 + 0.1 * g[2]);
+  const f = VFX.spawn('riftdim', x, y, z, 0, 90, 0.05, 90, DUR + 1.8);
+  f.u.uCa.value.set(x, y + 1, z); f.u.uCb.value.set(WHITE[0], WHITE[1], WHITE[2]);
   let landAt = -1, lostAt = -1, dark = 0, real = 0;
   f.tick = (c, dt) => {
     const t = c.age;
@@ -439,14 +412,15 @@ function dusk(r: Run, x: number, y: number, z: number): void {
     let flash = 0;
     if (landAt >= 0) {
       const a = t - landAt;
-      // the white is over in three frames as the eye counts them, though the world is held; the dark stays for the hold
+      // the white is over in three frames as the eye counts them, though the world is held; the dark stays for the hold.
+      // It is the lines that go white, not the picture: the lift it gives the scene is slight
       real += Clock.stop > 0 ? dt / 0.06 : dt;
       r.white = Math.exp(-real * 26);
-      dark = 0.72 * Math.exp(-a * 3.2); flash = 0.6 * r.white + 0.02 * Math.exp(-a * 2.4);
+      dark = 0.6 * Math.exp(-a * 3.2); flash = 0.07 * r.white + 0.012 * Math.exp(-a * 2.4);
       if (a > 1.7) VFX.kill(c);
     } else if (lostAt >= 0) { dark = damp(dark, 0, 12, dt); if (t - lostAt > 0.4) VFX.kill(c); }
     else {
-      const want = t < DRAW ? 0.24 * sat(t / DRAW) : t < BACK ? 0.24 + 0.14 * sat((t - DRAW) / (BACK - DRAW)) : 0.38 + 0.28 * sat((t - BACK) / (HOLD * 0.6));
+      const want = t < DRAW ? 0.24 * sat(t / DRAW) : t < BACK ? 0.24 + 0.14 * sat((t - DRAW) / (BACK - DRAW)) : 0.38 + 0.22 * sat((t - BACK) / (HOLD * 0.6));
       dark = damp(dark, want, 12, dt);
     }
     c.u.uK.value.set(dark, flash, 8, 0);
@@ -454,26 +428,31 @@ function dusk(r: Run, x: number, y: number, z: number): void {
 }
 
 export const riftblade: Ability = {
-  id: 'riftblade', name: 'Riftblade', blurb: 'Step through the dark from mark to mark, a cut at each; the cuts land when the blade is put away.', hue: '#ff4d6d',
+  id: 'riftblade', name: 'Riftblade', blurb: 'Step through the dark from mark to mark, a cut at each; the cuts open when the blade is put away.', hue: '#ff4d6d',
   clip: FLURRY, dur: DUR, cd: 7, cancel: CLICK + 0.1, turn: 0,
   start(h) {
     if (run && !run.landed) run.lost = true;
     h.yaw = h.aimYaw;
-    const r = run = { h, x0: h.x, y0: h.y, z0: h.z, yaw0: h.aimYaw, spots: plan(h), marks: [], k: -1, seen: -1, back: false, landed: false, lost: false, ten: 0, white: 0, tears: [] };
-    // the camera holds between the fight and where the hero will come back to, and does not chase each step
+    const spots = plan(h);
     let mx = 0, mz = 0;
-    for (const s of r.spots) { mx += s.x; mz += s.z; }
-    const n = r.spots.length || 1, fx = r.spots.length ? mx / n : h.x, fz = r.spots.length ? mz / n : h.z;
-    h.camAt = { x: lerp(h.x, fx, 0.55), z: lerp(h.z, fz, 0.55) };
+    for (const s of spots) { mx += s.x; mz += s.z; }
+    const n = spots.length || 1, fx = spots.length ? mx / n : h.x, fz = spots.length ? mz / n : h.z;
+    // the camera holds on a point between where the hero will come back to and the fight, and does not chase each step
+    const r = run = { h, x0: h.x, y0: h.y, z0: h.z, yaw0: h.aimYaw, spots, marks: [], cam: { x: lerp(h.x, fx, TOWARD), z: lerp(h.z, fz, TOWARD) }, k: -1, seen: -1, back: false, landed: false, lost: false, ten: 0, white: 0 };
+    h.camAt = { x: r.cam.x, z: r.cam.z };
     dusk(r, fx, h.y, fz);
-    // a breath of the dark at the feet, and the blade's light drawn down to a line
+    // a breath of the dark at the feet, the blade's light drawn down to a line, and a light on the hero to be found by
     for (let i = 0; i < FX.n(10); i++) { const a = R(TAU); FX.soft.spawn(h.x + Math.cos(a) * 0.3, h.y + 0.12, h.z + Math.sin(a) * 0.3, Math.cos(a) * R(0.6, 1.8), R(0.05, 0.4), Math.sin(a) * R(0.6, 1.8), R(0.5, 0.9), R(0.5, 0.9), 0.022, 0.01, 0.04, -0.1, 2.6); }
     glint(h, DRAW, 0.1, 1.5, (t) => 1.2 + 11 * sat(t / DRAW) ** 2, (t) => 0.07 - 0.052 * sat(t / (DRAW * 0.8)), 0.3);
+    VFX.flash(h.x, h.y + 1.1, h.z, WHITE[0], 0.62, 0.66, 9, 5, DRAW + 0.1, { rise: DRAW * 0.8, pow: 1.5 });
   },
   tick(h, t, dt) {
     const r = run;
     if (!r || r.h !== h) return;
-    h.zoom = damp(h.zoom, t < CLICK ? 1.16 : 1, 5, dt);
+    // drawn back for the whole of it; once the cuts have opened the camera comes home to the hero, so that when the
+    // cast lets go of it there is nowhere left for it to jump
+    h.zoom = damp(h.zoom, clamp(STAND_OFF / Input.dist, 1, BACK_MOST), 5, dt);
+    if (h.camAt) { const u = sat((t - CLICK - 0.15) / (DUR - CLICK - 0.15)), e = u * u * (3 - 2 * u); h.camAt.x = lerp(r.cam.x, r.x0, e); h.camAt.z = lerp(r.cam.z, r.z0, e); }
     if (t < DRAW) { h.flare = 2 + 6 * sat(t / DRAW); return; }
     if (t < BACK) {
       const k = Math.min(MARKS - 1, Math.floor((t - DRAW) / STEP)), into = t - DRAW - k * STEP;
@@ -487,23 +466,23 @@ export const riftblade: Ability = {
       r.back = true;
       if (r.seen < r.k) arrive(r, r.seen = r.k);
       const fx = h.x, fy = h.y, fz = h.z, fyaw = h.yaw;
-      if (h.warp(r.x0, r.z0)) { ghost(h, fx, fy, fz, fyaw, h.x - fx, h.z - fz); tear(r, fx, fy + 1.05, fz, h.x, h.y + 1.05, h.z, h.kind.glow); }
+      if (h.warp(r.x0, r.z0)) { ghost(h, fx, fy, fz, fyaw, h.x - fx, h.z - fz); streak(h, fx, fy + 1.15, fz, h.x, h.y + 1.15, h.z, 0.6, 0.14); }
       h.yaw = r.yaw0 + PI;
-      // the light running up the steel as it is turned over
+      // the light running up the steel as it is turned over, and the hero lit by where they came out
       glint(h, HOLD, 0.05, 1.5, (q) => 1.5 + 7 * sat(q / HOLD) ** 2, () => 0.028);
+      VFX.flash(h.x, h.y + 1.2, h.z, WHITE[0], 0.6, 0.64, 12, 5.5, 0.6, { pow: 1.6 });
     }
     h.hide = t < BACK + OUT; h.safe = t < CLICK;
     if (t < CLICK) {
       // the held breath: every cut that hangs there shakes, and sheds a little of its light
-      const ten = r.ten = sat((t - BACK) / (HOLD * 0.8)), g = h.kind.glow;
+      const ten = r.ten = sat((t - BACK) / (HOLD * 0.8));
       h.flare = 3 + 7 * ten;
       for (const m of r.marks) {
         if (!m || R() > dt * 26 * ten) continue;
-        onArc(m, RS(Math.abs(m.half)), RS(0.12), _a);
-        FX.add.spawn(_a.x, _a.y, _a.z, RS(0.4), R(0.3, 1.1), RS(0.4), R(0.25, 0.55), R(0.02, 0.04), 1 + g[0] * 4, 0.6 + g[1] * 4, 0.6 + g[2] * 4, -0.4, 1.4);
+        onLine(m, R(), _a);
+        FX.add.spawn(_a.x + RS(0.1), _a.y + RS(0.1), _a.z + RS(0.1), RS(0.4), R(0.3, 1.1), RS(0.4), R(0.25, 0.55), R(0.02, 0.04), 4, 0.5, 0.8, -0.4, 1.4);
       }
     }
-    if (t > CLICK + 0.12) h.camAt = null;
   },
   beats: [
     { t: CLICK - 0.3, fn: (h) => Sound.at('riftblade_sheathe', h.x, h.z, 1) },

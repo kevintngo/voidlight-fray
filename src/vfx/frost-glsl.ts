@@ -5,8 +5,6 @@
 export const FROST = /* glsl */ `
 const float PI = 3.14159265359;
 float hash12(vec2 p){ vec3 q = fract(vec3(p.xyx)*.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y)*q.z); }
-float vnoise(vec2 p){ vec2 i = floor(p), f = p - i; f = f*f*(3. - 2.*f);
-  return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y); }
 mat2 rot2(float a){ float c = cos(a), s = sin(a); return mat2(c, s, -s, c); }
 float fallstep(float lo, float hi, float x){ return 1. - smoothstep(lo, hi, x); }
 const float FROST_DENDRITE_S60 = .8660254;
@@ -220,13 +218,5 @@ FrostDendrite frostDendrite(vec2 p, float radius, float branches, FrostDendriteS
 }
 FrostDendrite frostDendrite(vec2 p, float radius, float branches) {
   return frostDendrite(p, radius, branches, frostDendriteSpec());
-}
-float frostDendriteRime(vec2 p, float radius, FrostDendrite r, float amount) {
-  if (amount <= 0.) return 0.;
-  vec2 x = p / max(radius, 1e-4);
-  float exposed = fallstep(0., .02, r.edge / max(radius, 1e-4)) * .6 + .4 * smoothstep(.3, 1., r.value);
-  float n = vnoise(x * 190.) * .65 + .35 * vnoise(x * 61. + 4.);
-  float spots = smoothstep(.74 - .3 * sat(amount), .86 - .2 * sat(amount), n);
-  return sat(spots * (.3 + .7 * exposed) * min(1., 2.5 * amount) + .15 * amount * exposed);
 }
 `;
