@@ -1,4 +1,5 @@
-# Every push to main: build the game and put the built site on the gh-pages branch, which GitHub Pages serves.
+# Every push to main: build the game and hand the built site to GitHub Pages. There is no second branch: the site goes
+# across as the run's own artifact, so Pages has to be told to take it (Settings, Pages, Source: GitHub Actions).
 name: Deploy to GitHub Pages
 
 on:
@@ -7,15 +8,20 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+  pages: write
+  id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -27,16 +33,8 @@ jobs:
         env:
           # the link card's picture has to be given as a full address (see vite.config.ts)
           SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
-      - name: Publish dist to the gh-pages branch
-        working-directory: dist
-        env:
-          TOKEN: ${{ github.token }}
-        run: |
-          # one commit, replaced each time: the branch holds the current site and no history of 90 MB builds
-          touch .nojekyll
-          git init -q -b gh-pages
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -q -m "Deploy ${GITHUB_SHA}"
-          git push -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+      - id: deployment
+        uses: actions/deploy-pages@v4

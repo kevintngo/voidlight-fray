@@ -52,7 +52,7 @@ npm run build
 
 The game is a static site in `dist/`, and every address in it is relative, so it can be served from any folder.
 
-**GitHub Pages.** `.github/workflows/pages.yml` builds each push to `main` and puts the result on the `gh-pages` branch, which Pages serves (Settings, Pages: deploy from a branch, `gh-pages`, `/`).
+**GitHub Pages.** `.github/workflows/pages.yml` builds each push to `main` and hands the result to Pages (Settings, Pages, Source: GitHub Actions). There is no branch for the built site.
 
 **Vercel.** The Vite preset needs no settings (build command `npm run build`, output `dist`).
 
