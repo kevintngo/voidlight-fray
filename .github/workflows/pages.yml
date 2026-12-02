@@ -33,8 +33,8 @@ jobs:
         env:
           # the link card's picture has to be given as a full address (see vite.config.ts)
           SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
