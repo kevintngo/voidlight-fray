@@ -329,19 +329,51 @@ export interface Blueprint {
   walk?: { order: number[]; below: number };
   /** how far the hull sinks under each footfall (it springs back), and how far a blow shoves it bodily */
   weight?: number; give?: number;
+  /**
+   * How heavy it is to itself (1, a machine, if left out). More, and its hull is slower to come back from a footfall or
+   * a blow, and hangs back from its own feet as it gathers way and runs on over them as it stops.
+   */
+  heft?: number;
+  /** how a foot comes down: as it went up (1, if left out); more, and it is lifted slowly and set down hard */
+  stomp?: number;
   bio?: Bio; chains?: ChainDef[];
   /** how used it is (its paint gone, its rust, its dirt): left out, middling */
   wear?: Wear;
   pose(b: Body, m: Motion, dt: number): void;
 }
 export interface Piece { def: LinkDef; mesh: Mesh; mat: MeshStandardMaterial; U: MechU; on: boolean; ctr: Vector3; half: Vector3 }
-export interface Leg { def: LegDef; up: Mesh; low: Mesh; foot: Mesh | null; x: number; y: number; z: number; air: boolean; u: number; dur: number; fx: number; fy: number; fz: number; ox: number; oy: number; oz: number; ok: number; off: boolean }
+export interface Leg {
+  def: LegDef; up: Mesh; low: Mesh; foot: Mesh | null; x: number; y: number; z: number; air: boolean; u: number; dur: number; fx: number; fy: number; fz: number; ox: number; oy: number; oz: number; ok: number; off: boolean;
+  /** limp (the body is dying): where its end was a step ago, and how far its knee has fallen over (0..1) */
+  px: number; py: number; pz: number; flop: number;
+}
+/**
+ * How a body is given to the ground when it dies, in its blueprint's own metres and its own frame (z is ahead). Its
+ * hull falls as fast as what is left of its legs lets it, tips over the way it was sent, and lands; its limbs are
+ * weights on the ends of themselves from the first moment (see Body.fall).
+ */
+export interface Slump {
+  /** seconds its legs hold before they begin to go, and how long they take going */
+  wait: number; give: number;
+  /** thrown: how fast its hull leaves the ground (m/s), and how fast it turns about while it is in the air (rad/s) */
+  up?: number; turn?: number;
+  /** how it comes to lie: tipped this far forward and this far over (rad), its hull's middle this far off the ground */
+  pitch: number; roll: number; lie: number;
+  /** how hard it tips (rad/s2), and how much of the speed it lands with it keeps */
+  tip: number; bounce: number;
+  /** what held it up was never legs: the air lets it down slowly (1/s) */
+  drag?: number;
+  /** its limbs do not fall flat once it is down (its pose draws them in) */
+  curl?: boolean;
+}
 export interface Chain {
   def: ChainDef; seg: Mesh[];
   /** its joints in the world, root first (x, y, z each), and where they were a step ago */
   p: Float32Array; q: Float32Array; live: boolean;
   /** asked of it this frame: its tip drawn to a point in the machine's frame (k 0..1), its hold on its own line scaled, and that line itself */
   tx: number; ty: number; tz: number; tk: number; firm: number; ox: number; oy: number; oz: number;
+  /** and how many times harder than its own way it falls (1: something that floated has stopped floating) */
+  g: number;
 }
 
 const _h = new Vector3(), _d = new Vector3(), _w = new Vector3(), _u = new Vector3(), _o = new Vector3(), _k = new Vector3(), _f = new Vector3();
@@ -367,7 +399,23 @@ export class Body {
   /** grown things: where the pulse of its organs is (beats), how fast it runs (a second), how bright they are, how far gone white, how far swollen */
   beat = R(1); pulse = 0.5; glow = 1; flare = 0; swell = 0;
   private kp = 0; private kr = 0; private vp = 0; private vr = 0; private vs = 0; private gx = 0; private gz = 0; private vgx = 0; private vgz = 0;
-  private yaw0 = NaN; private fwd0 = 0; private turn = 0;
+  private yaw0 = NaN; private fwd0 = 0; private side0 = 0; private turn = 0;
+  /** how it has been gathering or losing way sideways (m/s2), smoothed */
+  sway = 0;
+  /**
+   * Dying (see fall): how its hull is being given to the ground; seconds since that began; seconds since its hull came
+   * down (-1 till it does); and whether it has come to rest.
+   */
+  slump: Slump | null = null; ft = 0; down = -1; still = false;
+  /** what a landing has done to it and not yet let go (below 0: pressed flat; a pose squashes by it); what a pose asks of a falling hull besides (rad) */
+  wob = 0; lp = 0; lr = 0;
+  /** nothing is under it at all (it has gone over the edge of the world): neither hull nor limb finds ground */
+  loose = false;
+  /** its hull has met the ground: how hard (m/s), and whether for the first time */
+  onLand: ((hard: number, first: boolean) => void) | null = null;
+  /** how far its falling hull has tipped, forward and over (rad): for what hangs from it */
+  fp = 0; fr = 0;
+  private fy = 0; private fvy = 0; private fwp = 0; private fwr = 0; private ftw = 0; private vwob = 0; private calm = 0;
 
   /**
    * `size`: how many times larger than its blueprint it is drawn. Everything a blueprint and its pose say is in the
@@ -385,8 +433,8 @@ export class Body {
       (d.parent ? by[d.parent].mesh : this.root).add(mesh);
     }
     this.hull = this.pieces[0].mesh;
-    for (const d of bp.legs) this.legs.push({ def: d, up: this.L[d.up], low: this.L[d.low], foot: d.foot ? this.L[d.foot] : null, x: 0, y: 0, z: 0, air: false, u: 0, dur: 0.2, fx: 0, fy: 0, fz: 0, ox: 0, oy: 0, oz: 0, ok: 0, off: false });
-    for (const d of bp.chains ?? []) { const n = d.links.length + 1; this.chains.push({ def: d, seg: d.links.map((k) => this.L[k]), p: new Float32Array(n * 3), q: new Float32Array(n * 3), live: false, tx: 0, ty: 0, tz: 0, tk: 0, firm: 1, ox: d.out[0], oy: d.out[1], oz: d.out[2] }); }
+    for (const d of bp.legs) this.legs.push({ def: d, up: this.L[d.up], low: this.L[d.low], foot: d.foot ? this.L[d.foot] : null, x: 0, y: 0, z: 0, air: false, u: 0, dur: 0.2, fx: 0, fy: 0, fz: 0, ox: 0, oy: 0, oz: 0, ok: 0, off: false, px: 0, py: 0, pz: 0, flop: 0 });
+    for (const d of bp.chains ?? []) { const n = d.links.length + 1; this.chains.push({ def: d, seg: d.links.map((k) => this.L[k]), p: new Float32Array(n * 3), q: new Float32Array(n * 3), live: false, tx: 0, ty: 0, tz: 0, tk: 0, firm: 1, ox: d.out[0], oy: d.out[1], oz: d.out[2], g: 1 }); }
   }
   /** Stand it somewhere, feet under it. */
   plant(m: Motion, nav: NavField): void {
@@ -400,8 +448,78 @@ export class Body {
     this.vp += lz * k * 9; this.vr -= lx * k * 9; this.blink = 0.22;
     this.vgx += lx * k * g * 14; this.vgz += lz * k * g * 14;
   }
-  /** Have a leg reach for a point (in the machine's own frame) instead of standing on it: k 0..1. */
+  /**
+   * Have a leg reach for a point (in the machine's own frame) instead of standing on it: k 0..1. Of a body that is
+   * dying it is no more than a pull on a limb that is otherwise the ground's (k: how hard).
+   */
   reach(i: number, x: number, y: number, z: number, k: number): void { const l = this.legs[i]; l.ox = x; l.oy = y; l.oz = z; l.ok = k; }
+  /**
+   * It dies, and from here its body is the ground's (it stands at x, y, z, facing yaw). Nothing poses its hull any
+   * more: it falls, tips and lands (update). And nothing places its feet: the end of every limb, the arms too, is a
+   * weight where it is now, held only by the limb's own length, so that feet stay where they stand until the hull
+   * pushes them out or drags them after it, trail behind a body that is thrown, and lie where they come down.
+   */
+  fall(F: Slump, x: number, y: number, z: number, yaw: number): void {
+    const c = Math.cos(yaw), s = Math.sin(yaw), S = this.size;
+    this.slump = F; this.ft = 0; this.down = -1; this.still = false; this.calm = 0;
+    this.fy = 0; this.fvy = F.up ?? 0; this.fp = this.fr = this.fwp = this.fwr = 0; this.ftw = this.hull.rotation.y;
+    for (const l of this.legs) {
+      if (l.def.arm) { l.x = x + (c * l.ox + s * l.oz) * S; l.y = y + l.oy * S; l.z = z + (c * l.oz - s * l.ox) * S; }
+      l.px = l.x; l.py = l.y; l.pz = l.z; l.air = false; l.flop = 0;
+    }
+  }
+  /** One of the two ways a falling hull tips: toward T, faster the further over it is; where it lies it knocks once and is still. */
+  private tip(pitch: boolean, T: number, a: number, h: number, grounded: boolean): void {
+    let th = pitch ? this.fp : this.fr, w = pitch ? this.fwp : this.fwr;
+    if (T !== 0) {
+      const sg = T < 0 ? -1 : 1, lim = Math.abs(T), push = sg * a * (0.25 + sat((th * sg) / lim)) * h;
+      w += push; th += w * h;
+      // (it knocks only if it came there with some speed of its own: what one frame's push gave it is not that)
+      if (th * sg >= lim) { th = T; w = grounded && Math.abs(w - push) > 1.1 ? -w * 0.22 : 0; }
+    } else w = 0;
+    if (pitch) { this.fp = th; this.fwp = w; } else { this.fr = th; this.fwr = w; }
+  }
+  /**
+   * The limbs of a body that is dying. Each end keeps the way it was going, falls, drags on the ground it lies on, and
+   * is kept within what its limb can span from the hip: pulled along when the hull leaves it behind, pushed out along
+   * the ground when the hull comes down on top of it. Legs that stood under a weight they no longer hold do not fold
+   * up neatly beneath it: their feet go out from under it as it comes down, each a different way. Once the hull is
+   * down the knees go over, one after another.
+   */
+  private limp(dt: number, m: Motion, nav: NavField, by: number): void {
+    const F = this.slump!, S = this.size, iS = 1 / S, c = Math.cos(m.yaw), s = Math.sin(m.yaw), h = Math.min(dt, 1 / 30), keep = Math.pow(0.3, h), drag = Math.exp(-12 * h), jit = m.shock;
+    const s0 = F.curl ? 0 : sat(-this.fy / Math.max(this.bp.ride - F.lie, 1e-3)), sunk = s0 * s0 * (3 - 2 * s0);
+    for (let i = 0; i < this.legs.length; i++) {
+      const l = this.legs[i], d = l.def;
+      if (l.off) continue;
+      const H = _h.set(d.hip[0], d.hip[1], d.hip[2]).applyMatrix4(this.hull.matrix), hx = m.x + (c * H.x + s * H.z) * S, hy = by + H.y * S, hz = m.z + (c * H.z - s * H.x) * S;
+      let x = l.x + (l.x - l.px) * keep, y = l.y + (l.y - l.py) * keep - 24 * h * h, z = l.z + (l.z - l.pz) * keep;
+      l.px = l.x; l.py = l.y; l.pz = l.z;
+      if (l.ok > 0) { const a = 1 - Math.exp(-l.ok * 16 * h); x += (m.x + (c * l.ox + s * l.oz) * S - x) * a; y += (by + l.oy * S - y) * a; z += (m.z + (c * l.oz - s * l.ox) * S - z) * a; }
+      let g = this.loose ? -1e9 : nav.height(x, z);
+      if (y <= g) { y = g; x = l.px + (x - l.px) * drag; z = l.pz + (z - l.pz) * drag; }
+      const far = (d.l1 + d.l2 - 0.004) * S, near = (Math.abs(d.l1 - d.l2) + 0.02) * S;
+      let ex = x - hx, ez = z - hz;
+      if (sunk > 0 && !d.arm && y <= g + 0.03 * S) {
+        const eh = Math.hypot(ex, ez), want = far * (0.64 + 0.2 * (((i * 7 + 3) % 5) / 4)) * sunk;
+        if (eh > 1e-3 && eh < want) { const k = Math.min(want, eh + 10 * S * h) / eh; x = hx + ex * k; z = hz + ez * k; ex = x - hx; ez = z - hz; }
+      }
+      const ey = y - hy, len = Math.hypot(ex, ey, ez);
+      if (len > far) { const k = far / len; x = hx + ex * k; y = hy + ey * k; z = hz + ez * k; }
+      else if (len < near) {
+        // folded as far as it folds: its end is pushed out over the ground
+        let eh = Math.hypot(ex, ez);
+        if (eh < 1e-3) { ex = c * d.home[0] + s * d.home[1]; ez = c * d.home[1] - s * d.home[0]; eh = Math.hypot(ex, ez) || 1; }
+        const need = Math.sqrt(Math.max(near * near - ey * ey, 0));
+        if (need > eh) { x = hx + (ex / eh) * need; z = hz + (ez / eh) * need; }
+      }
+      if (!this.loose) { g = nav.height(x, z); if (y < g) y = g; }
+      l.x = x; l.y = y; l.z = z;
+      if (this.down > 0.07 * i && !F.curl) l.flop = Math.min(1, l.flop + dt / (0.42 + 0.12 * i));
+      // (current still in it shakes the limb where it lies, and moves nothing)
+      this.solve(l, ((x - m.x) * c - (z - m.z) * s) * iS + RS(0.05) * jit, (y - by) * iS + (d.ankle ?? 0) + R(0.06) * jit, ((x - m.x) * s + (z - m.z) * c) * iS + RS(0.05) * jit);
+    }
+  }
   /** Have a chain's tip go for a point (in the machine's own frame): k 0..1 a frame. */
   whip(i: number, x: number, y: number, z: number, k: number): void { const c = this.chains[i]; c.tx = x; c.ty = y; c.tz = z; c.tk = k; }
 
@@ -412,20 +530,56 @@ export class Body {
     const sp = Math.hypot(m.vx, m.vz), c = Math.cos(m.yaw), s = Math.sin(m.yaw), slow = 1 - 0.55 * m.stiff;
     this.t += dt * slow; this.speed = damp(this.speed, sp * iS, 10, dt); this.gait += sp * iS * dt;
     this.alert = damp(this.alert, m.state === 'idle' ? 0 : 1, 5, dt); this.blink = Math.max(0, this.blink - dt);
-    this.vp += (-150 * this.kp - 13 * this.vp) * dt; this.kp = clamp(this.kp + this.vp * dt, -0.9, 0.9);
-    this.vr += (-150 * this.kr - 13 * this.vr) * dt; this.kr = clamp(this.kr + this.vr * dt, -0.9, 0.9);
+    // what is heavy answers slowly: the same blow, the same footfall, and it is longer going over and longer coming back
+    const heft = bp.heft ?? 1, hk = 1 / heft, hc = 1 / Math.sqrt(heft), F = this.slump;
+    this.vp += (-150 * hk * this.kp - 13 * hc * this.vp) * dt; this.kp = clamp(this.kp + this.vp * dt, -0.9, 0.9);
+    this.vr += (-150 * hk * this.kr - 13 * hc * this.vr) * dt; this.kr = clamp(this.kr + this.vr * dt, -0.9, 0.9);
     this.rock = this.kp; this.tilt = this.kr; this.rock2 = damp(this.rock2, this.kp, 9, dt); this.tilt2 = damp(this.tilt2, this.kr, 9, dt);
-    this.vgx += (-120 * this.gx - 15 * this.vgx) * dt; this.gx += this.vgx * dt; this.vgz += (-120 * this.gz - 15 * this.vgz) * dt; this.gz += this.vgz * dt;
-    this.vs += (-110 * this.sink - 12 * this.vs) * dt; this.sink = clamp(this.sink + this.vs * dt, -0.5, 0.5);
+    // (and its hull is carried by its feet, not fixed to them: it hangs back as they gather way, and runs on as they stop)
+    const lag = F ? 0 : (heft - 1) * 2.6;
+    this.vgx += (-120 * this.gx - 15 * this.vgx - clamp(this.sway, -5, 5) * lag) * dt; this.gx += this.vgx * dt; this.vgz += (-120 * this.gz - 15 * this.vgz - clamp(this.surge, -5, 5) * lag) * dt; this.gz += this.vgz * dt;
+    this.vs += (-110 * hk * this.sink - 12 * hc * this.vs) * dt; this.sink = clamp(this.sink + this.vs * dt, -0.5, 0.5);
+    this.vwob += (-160 * this.wob - 10 * this.vwob) * dt; this.wob = clamp(this.wob + this.vwob * dt, -0.8, 0.8);
     if (dt > 1e-5) {
-      const fwd = (m.vx * s + m.vz * c) * iS;
-      if (this.yaw0 === this.yaw0) { this.spin = damp(this.spin, clamp(angDiff(this.yaw0, m.yaw) / dt, -8, 8), 7, dt); this.surge = damp(this.surge, clamp((fwd - this.fwd0) / dt, -40, 40), 7, dt); }
-      this.yaw0 = m.yaw; this.fwd0 = fwd;
+      const fwd = (m.vx * s + m.vz * c) * iS, side = (m.vx * c - m.vz * s) * iS;
+      if (this.yaw0 === this.yaw0) {
+        this.spin = damp(this.spin, clamp(angDiff(this.yaw0, m.yaw) / dt, -8, 8), 7, dt);
+        this.surge = damp(this.surge, clamp((fwd - this.fwd0) / dt, -40, 40), 7, dt); this.sway = damp(this.sway, clamp((side - this.side0) / dt, -40, 40), 7, dt);
+      }
+      this.yaw0 = m.yaw; this.fwd0 = fwd; this.side0 = side;
     }
-    this.hx = this.hy = this.hz = this.pitch = this.roll = this.twist = 0;
+    this.hx = this.hy = this.hz = this.pitch = this.roll = this.twist = this.lp = this.lr = 0;
     for (const l of this.legs) l.ok = 0;
-    for (const ch of this.chains) { ch.tk = 0; ch.firm = 1; ch.ox = ch.def.out[0]; ch.oy = ch.def.out[1]; ch.oz = ch.def.out[2]; }
+    for (const ch of this.chains) { ch.tk = 0; ch.firm = 1; ch.g = 1; ch.ox = ch.def.out[0]; ch.oy = ch.def.out[1]; ch.oz = ch.def.out[2]; }
     { const vx = m.vx, vz = m.vz, far = m.dist, up = m.lift; m.vx *= iS; m.vz *= iS; m.dist *= iS; m.lift *= iS; bp.pose(this, m, dt); m.vx = vx; m.vz = vz; m.dist = far; m.lift = up; }
+    if (F) {
+      // dying: what its pose asked of its hull while it lived leaves it, and the hull is the ground's
+      const h = Math.min(dt, 1 / 30), live = 1 - sat(this.ft / 0.25), floor = this.loose ? -1e9 : F.lie - bp.ride;
+      this.ft += dt;
+      // (how much of its weight its legs have let go of)
+      const gone = this.ft < F.wait ? 0 : F.give > 0 ? sat((this.ft - F.wait) / F.give) : 1, free = gone * gone * (3 - 2 * gone);
+      this.hx *= live; this.hy *= live; this.hz *= live; this.pitch *= live; this.roll *= live; this.twist = this.ftw;
+      if (!this.still) {
+        // (over the lip of the world it is the whole creature that falls: its hull does not fall a second time within it)
+        if (this.loose) this.fvy = 0; else { this.fvy -= 24 * iS * free * h; if (F.drag) this.fvy *= Math.exp(-F.drag * h); }
+        this.fy += this.fvy * h;
+        const on = this.fy <= floor;
+        if (on) {
+          const hard = -this.fvy * S;
+          this.fy = floor;
+          if (hard > 2.2) { this.fvy *= -F.bounce; this.vwob -= Math.min(hard, 14) * 0.9; this.fwp *= 0.5; this.fwr *= 0.5; this.onLand?.(hard, this.down < 0); }
+          else this.fvy = 0;
+          if (this.down < 0) this.down = 0;
+        } else if (F.turn && this.down < 0) this.ftw += F.turn * h;
+        const a = F.tip * (0.15 + 0.85 * free);
+        this.tip(true, F.pitch, a, h, on); this.tip(false, F.roll, a, h, on);
+        // (it is at rest when it lies where it was going to lie and nothing in it is still moving)
+        this.calm = on && this.fvy === 0 && this.fwp === 0 && this.fwr === 0 && this.fp === F.pitch && this.fr === F.roll ? this.calm + dt : 0;
+        if (this.calm > 0.25 || this.down > 4) this.still = true;
+      }
+      if (this.down >= 0) this.down += dt;
+      this.hy += this.fy; this.pitch += this.fp + this.lp; this.roll += this.fr + this.lr;
+    }
     // current through it: every joint jumps
     const jit = m.shock;
     const hull = this.hull;
@@ -438,7 +592,8 @@ export class Body {
     let flying = 0;
     const inAir = [0, 0, 0, 0];
     for (const l of this.legs) if (l.air && !l.off) { inAir[l.def.group]++; flying++; }
-    for (let i = 0; i < this.legs.length; i++) {
+    if (F) this.limp(dt, m, nav, by);
+    else for (let i = 0; i < this.legs.length; i++) {
       const l = this.legs[i], d = l.def;
       if (l.off) continue;
       if (d.arm) { this.solve(l, l.ox + RS(0.09) * jit, l.oy + RS(0.09) * jit, l.oz + RS(0.09) * jit); continue; }
@@ -446,13 +601,20 @@ export class Body {
       if (hang > 0.5) { l.x = wx; l.z = wz; l.y = m.y; l.air = false; }
       else if (l.air) {
         l.u += dt / l.dur;
-        const lead = sp > 0.25 ? Math.min(stride * 0.85, sp * 0.24 * slower) / sp : 0, e = l.u >= 1 ? 1 : l.u * l.u * (3 - 2 * l.u);
+        // (what is heavy has its foot over the place before it lets it down, and lets it down all at once)
+        const lead = sp > 0.25 ? Math.min(stride * 0.85, sp * 0.24 * slower) / sp : 0, ue = bp.stomp ? Math.min(l.u / 0.86, 1) : l.u, e = ue >= 1 ? 1 : ue * ue * (3 - 2 * ue);
         // (it comes down on open ground: never in a rock it is walking past, nor past a rim)
         _to[0] = wx + m.vx * lead; _to[1] = wz + m.vz * lead; nav.onto(_to);
         l.x = l.fx + (_to[0] - l.fx) * e; l.z = l.fz + (_to[1] - l.fz) * e;
         const gy = nav.height(l.x, l.z);
-        l.y = l.fy + (gy - l.fy) * e + Math.sin(Math.PI * Math.min(l.u, 1)) * bp.stepH * S * (1 - 0.5 * m.stiff);
-        if (l.u >= 1) { l.air = false; l.y = gy; inAir[d.group]--; flying--; this.vs -= bp.weight ?? 0; this.onStep?.(l.x, l.y, l.z, i); }
+        l.y = l.fy + (gy - l.fy) * e + Math.sin(Math.PI * (bp.stomp ? Math.pow(Math.min(l.u, 1), bp.stomp) : Math.min(l.u, 1))) * bp.stepH * S * (1 - 0.5 * m.stiff);
+        if (l.u >= 1) {
+          l.air = false; l.y = gy; inAir[d.group]--; flying--;
+          // its weight comes onto that foot: the hull sinks, and dips toward it
+          const w = bp.weight ?? 0;
+          if (w > 0) { const fx = (l.x - m.x) * c - (l.z - m.z) * s, fz = (l.x - m.x) * s + (l.z - m.z) * c, fl = Math.hypot(fx, fz) || 1; this.vs -= w; this.vp += (fz / fl) * w * 1.6; this.vr -= (fx / fl) * w * 1.6; }
+          this.onStep?.(l.x, l.y, l.z, i);
+        }
       } else {
         const err = Math.hypot(l.x - wx, l.z - wz), lim = still ? stride * 0.3 : stride;
         const free = single ? flying === 0 && single[this.turn % single.length] === i : flying - inAir[d.group] === 0;
@@ -487,7 +649,13 @@ export class Body {
     let len = _d.length() || 1e-4; _d.multiplyScalar(1 / len);
     len = clamp(len, Math.abs(d.l1 - d.l2) + 0.02, d.l1 + d.l2 - 0.004);
     const ca = clamp((d.l1 * d.l1 + len * len - d.l2 * d.l2) / (2 * d.l1 * len), -1, 1), sa = Math.sqrt(1 - ca * ca);
-    _w.set(d.pole[0], d.pole[1], d.pole[2]); _w.addScaledVector(_d, -_w.dot(_d)); if (_w.lengthSq() < 1e-6) _w.set(0, 1, 0); _w.normalize();
+    _w.set(d.pole[0], d.pole[1], d.pole[2]);
+    if (l.flop > 0) {
+      // limp: its knee no longer stands up from the line of the leg. It goes over to whichever side it leaned, faster as it goes
+      _w.normalize(); _x.set(-_d.z, 0, _d.x); if (_x.lengthSq() < 1e-4) _x.set(_w.x, 0, _w.z); _x.normalize(); if (_x.dot(_w) < 0) _x.negate();
+      _w.lerp(_x, l.flop * l.flop);
+    }
+    _w.addScaledVector(_d, -_w.dot(_d)); if (_w.lengthSq() < 1e-6) _w.set(0, 1, 0); _w.normalize();
     _u.copy(_d).multiplyScalar(ca).addScaledVector(_w, sa); _o.copy(_d).multiplyScalar(-sa).addScaledVector(_w, ca);
     aim(l.up, H, _u, _o);
     _k.copy(H).addScaledVector(_u, d.l1);
@@ -518,7 +686,7 @@ export class Body {
       const keep = Math.pow(d.keep, h), tx = m.x + (c * ch.tx + s * ch.tz) * S, ty = by + ch.ty * S, tz = m.z + (c * ch.tz - s * ch.tx) * S;
       for (let i = 1; i <= n; i++) {
         const k = i * 3, u = i / ch.seg.length, firm = sat((d.firm[0] + (d.firm[1] - d.firm[0]) * u) * ch.firm);
-        let x = p[k] + (p[k] - q[k]) * keep, y = p[k + 1] + (p[k + 1] - q[k + 1]) * keep - d.grav * S * h * h, z = p[k + 2] + (p[k + 2] - q[k + 2]) * keep;
+        let x = p[k] + (p[k] - q[k]) * keep, y = p[k + 1] + (p[k + 1] - q[k + 1]) * keep - d.grav * ch.g * S * h * h, z = p[k + 2] + (p[k + 2] - q[k + 2]) * keep;
         q[k] = p[k]; q[k + 1] = p[k + 1]; q[k + 2] = p[k + 2];
         x += (p[k - 3] + _o.x * len - x) * firm; y += (p[k - 2] + _o.y * len - y) * firm; z += (p[k - 1] + _o.z * len - z) * firm;
         if (ch.tk > 0) { const t = ch.tk * u * u; x += (tx - x) * t; y += (ty - y) * t; z += (tz - z) * t; }
@@ -546,6 +714,8 @@ export class Body {
     for (const p of this.pieces) if (p.on) { p.U.uFx.value.set(gone, flash, rime, heat); p.U.uLamp.value = this.lamp; const b = p.U.uBio.value; b.x = this.beat; b.y = this.flare; b.w = this.swell; }
   }
   hitColour(r: number, g: number, b: number): void { for (const p of this.pieces) if (p.on) p.U.uHit.value.setRGB(r, g, b); }
+  /** The colour its edges burn as it goes to nothing (paint's `gone`). */
+  edge(c: readonly [number, number, number]): void { for (const p of this.pieces) if (p.on) p.U.uEdge.value.setRGB(c[0], c[1], c[2]); }
   /** Somewhere on it, in the world. */
   point(out: Vector3): Vector3 {
     for (let i = 0; i < 6; i++) { const p = this.pieces[Math.floor(R(this.pieces.length))]; if (p.on) return out.copy(p.ctr).applyMatrix4(p.mesh.matrixWorld); }
@@ -701,18 +871,19 @@ export const Debris = {
             const hard = -c.vy;
             c.vy = hard * (c.ice ? 0.22 : 0.3); const f = c.ice ? 0.92 : 0.6; c.vx *= f; c.vz *= f; c.wx *= 0.6; c.wy *= 0.6; c.wz *= 0.6;
             if (hard > 4 && !c.pooled) { for (let j = 0; j < 4; j++) FX.add.spawn(c.x, g + 0.05, c.z, RS(2.5), R(0.8, 2.6), RS(2.5), R(0.15, 0.35), R(0.025, 0.05), c.ice ? 1.6 : 6, c.ice ? 3 : 2.4, c.ice ? 5 : 0.6, 9, 1); if (!c.ice) FX.puff(c.x, g + 0.1, c.z, 1, 0.16, 1.2, 0.5, 0.5); }
-          } else if (c.roll) {
-            // a round thing: it goes on over the ground, turning as it goes
+          } else if (c.roll && Math.hypot(c.vx, c.vz) > 0.35) {
+            // a round thing: it goes on over the ground, turning as it goes (and when it has stopped it lies down like anything else)
             c.vy = 0;
             const f = Math.exp(-0.9 * dt), r = Math.max(ext, 0.05); c.vx *= f; c.vz *= f; c.wx = c.vz / r; c.wz = -c.vx / r; c.wy *= f;
           } else {
             c.vy = 0;
             const f = Math.exp(-(c.ice ? 1.1 : 7) * dt), wd = Math.exp(-9 * dt); c.vx *= f; c.vz *= f; c.wx *= wd; c.wy *= wd; c.wz *= wd;
             // it does not stand on a corner: it falls onto its flat
-            const a = c.flat * 4, ax = e[a], ay = e[a + 1], az = e[a + 2], sg = ay >= 0 ? 1 : -1;
-            c.wx += -az * sg * 34 * dt; c.wz += ax * sg * 34 * dt;
-            // cut off, it has not yet heard that it is dead
-            if (c.age < c.twitch && R() < dt * 7) { c.vy = R(1.2, 2.6); c.wx += RS(16); c.wy += RS(16); c.wz += RS(16); c.vx += RS(0.8); c.vz += RS(0.8); }
+            // (and the longer it is the slower it goes over: a stilt comes down like a pole, a flake of shell at once)
+            const a = c.flat * 4, ax = e[a], ay = e[a + 1], az = e[a + 2], sg = ay >= 0 ? 1 : -1, over = (34 / (1 + Math.max(c.half.x, c.half.y, c.half.z) * s * 0.55)) * dt;
+            c.wx += -az * sg * over; c.wz += ax * sg * over;
+            // cut off, it has not yet heard that it is dead: it flexes where it lies, less each time, and is still
+            if (c.age < c.twitch && R() < dt * 5) { const k = 1 - c.age / c.twitch; c.wy += RS(7) * k; c.wx += RS(4) * k; c.wz += RS(4) * k; }
           }
         }
         if (c.heat > 0) {

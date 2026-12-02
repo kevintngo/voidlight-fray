@@ -14,10 +14,11 @@
 // What has grown takes the same harms as flesh takes them. Steel cuts limbs and plates from it that lie twitching, and
 // it bleeds light; fire boils its sacs till they burst, and chars the shell; cold stiffens it long after it has
 // thawed; current convulses it, and its organs flicker, overload and burst one after another. And each kind has its
-// own way of going down (see ENDINGS).
+// own way of going down (see LAYS): whole, as a body, with its own weight. Its hull falls and its limbs go limp
+// (mech.ts, Body.fall); it lands, and the ground answers; it lies a while, and then it burns away from its edges.
 import { Vector3 } from 'three';
 import { Sound } from '../audio/sound';
-import { R, RS, TAU, angDamp, angDiff, clamp, damp, sat } from '../core/math';
+import { PI, R, RS, TAU, angDamp, angDiff, clamp, damp, sat } from '../core/math';
 import { Contact } from '../engine/contact';
 import { Lights, type LightSrc } from '../engine/lights';
 import { FX } from '../engine/particles';
@@ -27,7 +28,7 @@ import { blast } from '../vfx/blast';
 import { VFX } from '../vfx/stage';
 import type { NavField } from '../world/nav';
 import { OrganLight, bleed, burst, gash } from './ichor';
-import { Body, Debris, type Blueprint, type Motion, type Piece, type Throw } from './mech';
+import { Body, Debris, type Blueprint, type Motion, type Piece, type Slump, type Throw } from './mech';
 import { BLUEPRINTS, type Kind } from './mech-kinds';
 import { SIZE, discharge, jab, lash, lunge, pounce, strike, type Move } from './moves';
 
@@ -106,6 +107,25 @@ interface Ending {
   tick?(f: Foe, t: number, dt: number): void;
   done(f: Foe, nav: NavField): void;
 }
+type Beat = readonly [number, (f: Foe, nav: NavField) => void];
+/**
+ * A death in which the body goes down whole and lies where it fell. `slump` says how its hull is given to the ground
+ * (told the way the blow went, in the body's own frame); the rest is what happens round that.
+ */
+interface Lay {
+  /** seconds something holds it up first (the current), before it is let go */
+  seize?: number;
+  slump(f: Foe, lx: number, lz: number): Slump;
+  /** thrown bodily along the blow: how fast (m/s, for something of mass 1) */
+  hurl?: number;
+  /** what happens on the way, by seconds since the blow; and by seconds since its hull came down */
+  beats?: ReadonlyArray<Beat>; after?: ReadonlyArray<Beat>;
+  tick?(f: Foe, t: number, dt: number): void;
+  /** its hull meets the ground: how hard (m/s), and whether for the first time */
+  land?(f: Foe, hard: number, first: boolean): void;
+  /** seconds it lies; seconds it takes to go; the colour its edges burn as it goes (its own light's, if left out) */
+  rest: number; fade: number; edge?: readonly [number, number, number];
+}
 /** The lamps the big grown ones carry: a few real lights, shared out among whichever of them are about. */
 const lamps: Array<{ src: LightSrc; held: boolean }> = [];
 
@@ -137,6 +157,8 @@ export class Foe {
   private air = 0;
   /** its dying: what plays, which beat is next, the way the blow went, how fast it is falling */
   private end: Ending | null = null; private beat = 0; private ex = 0; private ez = 0; private fallV = 0;
+  /** its lying down, if that is how it dies: which of the things that happen once it is down is next, how long it has lain, how far gone it is (0..1) */
+  private lay: Lay | null = null; private laid = 0; private cold = 0; private dim = 0;
   private lamp: { src: LightSrc; held: boolean } | null = null;
   private m: Motion = { x: 0, y: 0, z: 0, yaw: 0, lift: 0, vx: 0, vz: 0, state: 'idle', st: 0, wind: 1, after: 1, look: 0, frozen: false, shock: 0, move: '', go: 0, hit: -1, dist: 9, hp: 1, stiff: 0, burn: 0, death: '', dur: 1, dx: 0, dz: 0 };
 
@@ -163,7 +185,7 @@ export class Foe {
     m.state = this.state; m.st = this.st; m.wind = this.state === 'alert' ? this.def.notice ?? 1 : M.wind; m.after = M.after; m.frozen = this.state === 'frozen'; m.shock = sat(this.shock / 0.25);
     m.move = M.id; m.go = M.go; m.hit = this.state === 'attack' && this.hitAt >= 0 ? this.st - this.hitAt : -1;
     m.hp = sat(this.hp / this.hpMax); m.stiff = this.chill; m.burn = this.def.bio ? sat(this.burn / 1.2) * (this.state === 'hit' || this.state === 'dying' ? 1 : 0.35) : 0;
-    m.death = this.death; m.dur = this.end?.dur ?? 1; m.dx = this.ex * c - this.ez * s; m.dz = this.ex * s + this.ez * c;
+    m.death = this.death; m.dur = this.end?.dur ?? (this.lay ? 1.2 : 1); m.dx = this.ex * c - this.ez * s; m.dz = this.ex * s + this.ez * c;
     this.px = this.x; this.pz = this.z;
     return m;
   }
@@ -296,16 +318,28 @@ export class Foe {
     for (let i = 0; i < b.legs.length; i++) { const l = b.legs[i]; if (l.off || l.def.arm) continue; const d = (l.x - this.x) * this.ex + (l.z - this.z) * this.ez + R(0.2); if (d > far) { far = d; best = i; } }
     if (best < 0) return;
     const l = b.legs[best], c = this.ichor;
-    b.release((p) => p.mesh === l.up || p.mesh === l.low || p.mesh === l.foot, (_p, at) => { bleed(at.x, at.y, at.z, c, this.ex, this.ez, 8); return { vx: this.ex * R(1.5, 3.5) + RS(1.2), vy: R(2, 4), vz: this.ez * R(1.5, 3.5) + RS(1.2), spin: R(3, 8), life: R(6, 8), edge: EMBER, twitch: R(1.6, 2.6), bleed: c }; });
+    // (it is not thrown: it has been cut from under the thing, and goes over where it stood)
+    b.release((p) => p.mesh === l.up || p.mesh === l.low || p.mesh === l.foot, (_p, at) => { bleed(at.x, at.y, at.z, c, this.ex, this.ez, 8); return { vx: this.ex * R(0.8, 2) + RS(0.5), vy: R(0.3, 1.1), vz: this.ez * R(0.8, 2) + RS(0.5), spin: R(0.5, 1.6), life: R(5.5, 7), edge: c, twitch: R(1.4, 2.2), bleed: c }; });
     Sound.at('chitin_crack', this.x, this.z, 0.9, R(0.9, 1.1));
+  }
+  /** Up to n of its limbs come away from it where it has landed on them, and lie beside it. */
+  shed(n: number): void {
+    const b = this.body, c = this.ichor;
+    for (const l of b.legs) {
+      if (n <= 0) break;
+      if (l.off || R() < 0.3) continue;
+      n--;
+      b.release((p) => p.mesh === l.up || p.mesh === l.low || p.mesh === l.foot, (_p, at) => { bleed(at.x, at.y, at.z, c, this.ex, this.ez, 5); return { vx: this.ex * R(0.5, 2) + RS(0.9), vy: R(0.6, 1.8), vz: this.ez * R(0.5, 2) + RS(0.9), spin: R(1, 3), life: R(4, 5.5), edge: c, twitch: R(1, 1.8), bleed: c }; });
+    }
+    Sound.at('chitin_crack', this.x, this.z, 0.8, R(0.95, 1.15));
   }
   /** One of its sacs bursts. */
   pop(p: Piece, hot = 0): void {
     const at = this.body.drop(p, _v), big = Math.max(p.half.x, p.half.y, p.half.z);
     burst(at.x, at.y, at.z, this.y, this.ichor, clamp(big / 0.22, 0.6, 1.8), hot, this.ex, this.ez);
   }
-  /** The next of its sacs that is still whole bursts. False if none was left. */
-  popNext(hot = 0): boolean { const p = this.body.pieces.find((q) => q.on && q.def.organ); if (p) this.pop(p, hot); return !!p; }
+  /** The next of its sacs that is still whole bursts (never the one named `spare`). False if none was left. */
+  popNext(hot = 0, spare?: string): boolean { const p = this.body.pieces.find((q) => q.on && q.def.organ && q.def.name !== spare); if (p) this.pop(p, hot); return !!p; }
   popAll(hot = 0): void { for (const p of this.body.pieces) if (p.on && p.def.organ) this.pop(p, hot); }
   /** A plate comes away from it, with no blow to send it anywhere: it slides off and falls. */
   slough(): void {
@@ -340,8 +374,21 @@ export class Foe {
       this.body.release(() => true, (p, at): Throw => ({ vx: RS(0.6), vy: R(0.6, 1.8), vz: RS(0.6), spin: R(4, 11), life: 3, edge: VIOLET, to: [fx, this.y + 1.15, fz], wait: 0.02 + 0.03 * n++ * (big ? 0.6 : 1) + 0.05 * Math.hypot(at.x - fx, at.z - fz) }));
       return;
     }
-    // a death that plays out: a grown thing's own way of going down, a machine's seizing, a fall off the edge of the world
-    const end = how === 'drop' ? DROP : D.bio ? ENDINGS[this.kind]?.[how] ?? ENDINGS[this.kind]?.fall : how === 'shock' ? (big ? SEIZE_BIG : SEIZE) : null;
+    // what has grown goes down whole, its own kind's way, and lies where it fell
+    const lay = how !== 'drop' && D.bio ? LAYS[this.kind]?.[how] ?? LAYS[this.kind]?.fall : undefined;
+    if (lay) {
+      // (a death that came from nowhere in particular still has to fall some way)
+      if (!dx && !dz) { const a = R(TAU); this.ex = Math.sin(a); this.ez = Math.cos(a); }
+      this.state = 'dying'; this.st = 0; this.lay = lay; this.end = null; this.beat = 0; this.laid = 0; this.cold = 0; this.dim = 0; this.stagger = 0; this.pullT = 0;
+      if (!lay.seize) this.shock = 0;
+      if (lay.hurl) { const v = lay.hurl / Math.sqrt(D.mass); this.kx = this.ex * v; this.kz = this.ez * v; }
+      this.body.edge(lay.edge ?? this.ichor); this.body.onLand = (hard, first) => lay.land?.(this, hard, first);
+      Sound.at(D.voice + '_death', cx, cz, 0.9, R(0.92, 1.1), 0.06);   // a beat after the blow that did it, so both are heard
+      if (!lay.seize) this.letGo();
+      return;
+    }
+    // a death that plays out: a machine's seizing, a fall off the edge of the world
+    const end = how === 'drop' ? DROP : !D.bio && how === 'shock' ? (big ? SEIZE_BIG : SEIZE) : null;
     if (end) {
       this.state = 'dying'; this.st = 0; this.end = end; this.beat = 0; this.stagger = 0; this.pullT = 0;
       if (D.bio) Sound.at(D.voice + '_death', cx, cz, 0.9, R(0.92, 1.1), 0.06);   // a beat after the blow that did it, so both are heard
@@ -388,6 +435,27 @@ export class Foe {
       _a.set(at.x - cx, 0, at.z - cz); const l = _a.length() || 1, k = R(2.2, 6.5) / Math.sqrt(p.def.mass ?? 1) / l;
       return { vx: _a.x * k + RS(1.2), vy: R(1, 4.5), vz: _a.z * k + RS(1.2), spin: R(4, 13), life: R(3.2, 4.6), edge: ICE, ice: true };
     });
+  }
+  /** Nothing holds it up any longer: its body is given to the ground, the way the blow went. */
+  private letGo(): void {
+    const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    this.body.fall(this.lay!.slump(this, this.ex * c - this.ez * s, this.ex * s + this.ez * c), this.x, this.y + this.lift, this.z, this.yaw);
+  }
+  /** Its lying down, a frame of it: what happens on the way, what happens once it is down, and at last its going. */
+  private lie(dt: number, nav: NavField): void {
+    const E = this.lay!, b = this.body;
+    if (!b.slump && this.st >= (E.seize ?? 0)) this.letGo();
+    while (E.beats && this.beat < E.beats.length && this.st >= E.beats[this.beat][0]) E.beats[this.beat++][1](this, nav);
+    while (E.after && this.laid < E.after.length && b.down >= E.after[this.laid][0]) E.after[this.laid++][1](this, nav);
+    E.tick?.(this, this.st, dt);
+    if (!b.still && b.down < 3) return;
+    this.cold += dt;
+    if (this.cold < E.rest) return;
+    // it goes from its edges inward, and what it was goes up from it as sparks of its own colour
+    const c = E.edge ?? this.ichor;
+    this.dim = sat((this.cold - E.rest) / E.fade);
+    if (R() < dt * 34 * (1 - this.dim)) { const p = this.limb(_v); FX.add.spawn(p.x + RS(0.1), p.y + RS(0.1), p.z + RS(0.1), RS(0.3), R(0.5, 1.7), RS(0.3), R(0.45, 1), R(0.03, 0.065), c[0] * 5 + 0.4, c[1] * 5 + 0.4, c[2] * 5 + 0.4, -1.3, 0.6); }
+    if (this.dim >= 1) { this.state = 'dead'; this.gone = true; }
   }
   /** Its dying, a frame of it. */
   private expire(dt: number, nav: NavField): void {
@@ -501,7 +569,7 @@ export class Foe {
         else { this.frost -= dt; if (this.frost <= 0) { this.state = 'chase'; this.st = 0; if (D.bio) this.chill = 1; } }
         break;
       case 'dying':
-        this.expire(dt, nav);
+        if (this.lay) this.lie(dt, nav); else this.expire(dt, nav);
         if (this.gone) return;
         break;
       case 'dead': return;
@@ -514,10 +582,13 @@ export class Foe {
       if (pd > 0.5) { const s = Math.min(pd - 0.5, (4 + pd * 3.5) * dt) / pd; this.x += px * s; this.z += pz * s; }
       this.lift = damp(this.lift, this.pullUp, this.pullUp > 0.6 ? 4.5 : 8, dt);
     } else if (!(this.state === 'attack' && this.move.drive) && this.death !== 'drop') this.lift = damp(this.lift, 0, 9, dt);
-    this.kx = damp(this.kx, 0, 5.5, dt); this.kz = damp(this.kz, 0, 5.5, dt);
+    // (a body thrown dead keeps its way while it is in the air, and loses it fast once it is down and dragging)
+    const kd = this.lay && this.body.slump ? (this.body.down < 0 ? 0.5 : 7) : 5.5;
+    this.kx = damp(this.kx, 0, kd, dt); this.kz = damp(this.kz, 0, kd, dt);
     if (this.shock > 0) mv = sx = sz = 0;
-    // what goes bodily gathers and loses its way gradually (it floats, or it has weight)
-    if (D.way) { const k = D.way === 'dart' ? 14 : 3.5; this.gx = damp(this.gx, sx * slow, k, dt); this.gz = damp(this.gz, sz * slow, k, dt); }
+    // what goes bodily gathers and loses its way gradually, and the more slowly the heavier it is: a small thing is off
+    // at once and stops dead, a great one leans into its going and has to be brought up; what floats is slowest of all
+    if (D.way) { const k = D.way === 'dart' ? 9 : D.way === 'drift' ? 1.8 : 4.4 / Math.sqrt(D.mass); this.gx = damp(this.gx, sx * slow, k, dt); this.gz = damp(this.gz, sz * slow, k, dt); }
     const x0 = this.x, z0 = this.z, wx = (Math.sin(this.yaw) * mv * slow + this.gx + this.kx) * dt, wz = (Math.cos(this.yaw) * mv * slow + this.gz + this.kz) * dt;
     if (this.death === 'drop') {
       // over the edge: nothing under it, and it goes down turning, into the dark
@@ -528,8 +599,8 @@ export class Foe {
       return;
     }
     if (this.state !== 'frozen') { this.x += wx; this.z += wz; }
-    // bodies do not stand in one another, nor in the knight
-    for (const o of all) {
+    // bodies do not stand in one another, nor in the knight (what lies dead is not shouldered about by the living)
+    if (!this.lay) for (const o of all) {
       if (o === this || !o.alive) continue;
       const ox = this.x - o.x, oz = this.z - o.z, od = Math.hypot(ox, oz), need = this.r + o.r;
       if (od < need && od > 1e-4) { const s = ((need - od) / od) * 0.5 * (o.def.mass / (o.def.mass + D.mass)) * 2; this.x += ox * s; this.z += oz * s; }
@@ -542,7 +613,7 @@ export class Foe {
       const ux = this.kx / thrown, uz = this.kz / thrown;
       if (!nav.isGround(this.x + ux * (this.r + 0.7), this.z + uz * (this.r + 0.7)) && !nav.isGround(this.x + ux * (this.r + 1.8), this.z + uz * (this.r + 1.8))) {
         this.kx = ux * Math.max(thrown, 4.5); this.kz = uz * Math.max(thrown, 4.5); this.lift = 0.5; this.fallV = -2;
-        if (this.alive) { this.death = 'drop'; this.die('drop', this.x, this.z, ux, uz); } else { this.death = 'drop'; this.end = DROP; this.st = 0; }
+        if (this.alive) { this.death = 'drop'; this.die('drop', this.x, this.z, ux, uz); } else { this.death = 'drop'; this.end = DROP; this.lay = null; this.body.loose = true; this.st = 0; }
         return;
       }
     }
@@ -559,18 +630,20 @@ export class Foe {
     this.y = damp(this.y, nav.height(this.x, this.z), 20, dt);
     const m = this.motion(dt); m.look = angDiff(this.yaw, face); m.dist = d;
     this.body.update(dt, m, nav);
-    this.body.paint(0, this.flash, this.ice, this.heat);
+    this.body.paint(this.dim, this.flash, this.ice, this.heat);
     if (this.lamp) { const s = this.lamp.src, c = this.ichor; this.body.where('hull', _v); s.x = _v.x; s.y = _v.y + 0.9; s.z = _v.z; s.r = c[0]; s.g = c[1]; s.b = c[2]; s.i = 5 * this.body.lamp * (this.body.left > 4 ? 1 : 0); s.on = this.awake ? 1 : 0; }
   }
   /** How bright its organs stand just now (for the light they lay on the ground). */
   /** What it keeps off the ground it stands on: its body, and each foot of the tall ones. */
   shade(): void {
-    const D = this.def, hull = this.body.hull, e = hull.matrixWorld.elements, tall = D.height > 1.2, fr = clamp(D.height * 0.09, 0.14, 0.55);
+    const D = this.def, hull = this.body.hull, e = hull.matrixWorld.elements, tall = D.height > 1.2, k = 1 - this.dim, fr = clamp(D.height * 0.09, 0.14, 0.55) * k;
     hull.updateWorldMatrix(true, false);   // where it is now, not where it was last drawn
     // (what hangs in the air is given more than its size: the dark under it is all that says where it is)
-    Contact.put(e[12], Math.max(e[13], this.y + 0.2), e[14], Math.max(this.r, D.height * (D.way === 'drift' ? 0.52 : 0.3)));
-    if (tall) for (const l of this.body.legs) if (!l.off && !l.def.arm) Contact.put(l.x, l.y + fr * 0.4, l.z, fr);
+    Contact.put(e[12], Math.max(e[13], this.y + 0.2), e[14], Math.max(this.r, D.height * (D.way === 'drift' ? 0.52 : 0.3)) * k);
+    if (tall && k > 0.5) for (const l of this.body.legs) if (!l.off && !l.def.arm) Contact.put(l.x, l.y + fr * 0.4, l.z, fr);
   }
+  /** Dead, and lying where it fell (it still keeps the light off the ground). */
+  get lain(): boolean { return this.state === 'dying' && !!this.lay; }
   get shine(): number { return this.def.bio && this.state !== 'frozen' && this.body.pieces.some((p) => p.on && p.def.organ) ? this.body.lamp : 0; }
   get organ(): readonly [number, number, number] { return this.ichor; }
   /** The way it is going down (the way the blow that killed it was going). */
@@ -589,7 +662,6 @@ function fountain(f: Foe, n: number): void {
 function smoke(f: Foe, n: number): void {
   for (let i = 0; i < n; i++) FX.soft.spawn(f.x + RS(f.r), f.y + R(0.2, f.def.height * 0.6), f.z + RS(f.r), RS(0.4), R(0.5, 1.3), RS(0.4), R(0.9, 1.7), R(0.5, 1) * (f.def.big ? 1.6 : 1), 0.05, 0.05, 0.06, 0, 1);
 }
-const lies = { smoke: 3 }, hot = (): Partial<Throw> => ({ heat: R(1, 1.6) });
 /** A machine with the current in it: every servo locked and shaking, sparks from every joint, till its core lets go. */
 const seize = (dur: number, size: number): Ending => ({
   dur,
@@ -606,36 +678,144 @@ const SEIZE = seize(0.8, 0.85), SEIZE_BIG = seize(1.15, 1.3);
 /** Over the edge. Nothing is left of it to let go: it is gone into the dark below. */
 const DROP: Ending = { dur: 1.5, done(f) { f.body.release(() => true, () => ({ vx: 0, vy: 0, vz: 0, spin: 0, life: 0.01, edge: EMBER })); } };
 
-const ENDINGS: Partial<Record<Kind, Partial<Record<Death, Ending>>>> = {
-  // it pops: the sac goes, and its legs go every way and lie twitching
+// ------------------------------------------------------------------ how the grown ones go down
+/**
+ * A body comes down, and the ground answers by how heavy it is and how hard it lands: what it stands in is thrown up,
+ * it is heard, and near enough it is felt. (A second landing, off the bounce, is the same thing smaller.)
+ */
+function thud(f: Foe, hard: number, first: boolean): void {
+  const D = f.def, at = f.body.where('hull', _v), x = at.x, z = at.z, go = f.falling, near = sat(1 - Math.hypot(x - Foes.hx, z - Foes.hz) / 34);
+  if (near <= 0) return;
+  const w = Math.sqrt(D.mass) * sat(hard / 10) * (first ? 1 : 0.45), q = Math.sqrt(w);
+  FX.dust(x, f.y, z, 0.3 + 0.8 * w, go[0], go[1]); FX.splash(x, f.y, z, 0.4 + 0.9 * w);
+  if (first && w > 0.9) FX.dustRing(x, f.y, z, f.r * 1.5, 7, 0.4 * w);
+  // the water it lay down in goes out from under it in a sheet, low and fast, and what is finest of it hangs a moment
+  for (let i = FX.n(Math.round(14 + 26 * w)); i > 0; i--) { const a = R(TAU), v = R(2.5, 7.5) * q, b = R(1.4, 3.6), ca = Math.cos(a), sa = Math.sin(a); FX.add.spawn(x + ca * f.r * 0.6, f.y + 0.06, z + sa * f.r * 0.6, ca * v, R(0.7, 3.4) * q, sa * v, R(0.35, 0.75), R(0.03, 0.07), 0.5 * b, 0.62 * b, 0.86 * b, 14, 0.4, f.y); }
+  for (let i = FX.n(Math.round(3 + 5 * w)); i > 0; i--) { const a = R(TAU), v = R(1.5, 3.6) * q, ca = Math.cos(a), sa = Math.sin(a); FX.soft.spawn(x + ca * f.r, f.y + 0.15, z + sa * f.r, ca * v, R(0.3, 0.9), sa * v, R(0.7, 1.3), R(0.6, 1.1) * q, 0.16, 0.19, 0.25, 0, 2.2); }
+  Sound.at('giant_step', x, z, Math.min(1, 0.3 + 0.4 * w), R(1.2, 1.4) / Math.sqrt(D.mass));
+  if (first) { Sound.at('hit_heavy', x, z, Math.min(0.8, 0.25 + 0.25 * w), R(0.8, 0.95)); Sound.at('chitin_crack', x, z, 0.75, R(0.75, 0.95)); }
+  VFX.punch(go[0] || 0.5, go[1] || 0.5, 1.4 * w * near * near);
+  Debris.chips(x, f.y + 0.25, z, first ? 2 + Math.round(2 * w) : 1, go[0] * 1.5, 2.2, go[1] * 1.5, 1.6);
+}
+/** What a body that has landed burning throws off. */
+function cinders(f: Foe, n: number): void {
+  const at = f.body.where('hull', _v);
+  FX.sparks(at.x, f.y + 0.2, at.z, 0, 0.5, 0, n, 6, 1, f.y, 1.1, [7, 2.6, 0.5]);
+}
+/** The tenter is down: what it carried under it comes loose and rolls off, still alight (if it still has it). */
+function spill(f: Foe): void {
+  const c = f.organ, go = f.falling;
+  f.body.release((p) => p.def.name === 'lantern', () => ({ vx: go[0] * R(2.2, 3.2) + RS(0.6), vy: R(0.6, 1.4), vz: go[1] * R(2.2, 3.2) + RS(0.6), spin: 4, life: R(6.5, 8), edge: c, lit: 5, roll: true }));
+}
+/** The last of a distaff's current finds its way out along what is left of it. */
+function leak(f: Foe): void {
+  const a = f.limb(_v).clone(), b = f.limb(_v);
+  arcBolt(a.x, a.y + 0.05, a.z, b.x, b.y + 0.12, b.z, 0.12, 0.45);
+  FX.add.spawn(b.x, b.y, b.z, RS(1.2), R(0.5, 2), RS(1.2), R(0.15, 0.3), R(0.03, 0.05), 3.4, 1.8, 9, 9, 1);
+  Sound.at('shock', f.x, f.z, 0.22, R(1.25, 1.5));
+}
+/** Turned right over, `turns` half turns of it: end over end if the blow came along it, sideways if across. */
+const flip = (lx: number, lz: number, turns: number): { pitch: number; roll: number } => (Math.abs(lz) > Math.abs(lx) ? { pitch: (lz >= 0 ? 1 : -1) * PI * turns, roll: 0 } : { pitch: 0, roll: (lx >= 0 ? -1 : 1) * PI * turns });
+/** Over onto its side, the way the blow went: always some way over (nothing falls dead level), and nose down or up a little. */
+const over = (lx: number, lz: number, far: number): { pitch: number; roll: number } => ({ pitch: lz * 0.28, roll: (lx >= 0 ? -1 : 1) * far * (0.35 + 0.65 * Math.abs(lx)) });
+const burning = (f: Foe): void => { f.burn = Math.max(f.burn, 0.6); };
+const held = (till: number) => (f: Foe, t: number): void => { if (t < till) f.shock = Math.max(f.shock, 0.3); };
+
+const LAYS: Partial<Record<Kind, Partial<Record<Death, Lay>>>> = {
+  // Light enough to be thrown. Steel sends it off its feet whole: it turns over in the air with its legs trailing,
+  // comes down on its back, and its sac goes under it; one bounce, a skid, and its legs draw in over its belly,
+  // shaking less and less.
   spinneret: {
-    fall: { dur: 0.09, done(f) { f.popAll(); Sound.at('chitin_crack', f.x, f.z, 0.7, R(1.1, 1.3)); f.strew([1.5, 4.5], [1.5, 4.5], [0.5, 2.5], [6, 16], EMBER); } },
-    force: { dur: 0.12, done(f) { f.popAll(); Sound.at('chitin_crack', f.x, f.z, 0.7, R(1.1, 1.3)); f.strew([2, 6], [2.5, 6], [3, 8], [8, 20], EMBER); } },
-    burn: { dur: 0.4, tick(f) { f.burn = Math.max(f.burn, 0.6); }, done(f) { f.popAll(1); f.strew([2, 5.5], [2.5, 6], [1, 5], [8, 20], EMBER, hot); } },
-    shock: { dur: 0.8, beats: [[0.56, (f) => f.popAll()]], tick(f) { f.shock = Math.max(f.shock, 0.3); }, done(f) { smoke(f, 3); f.strew([0.2, 1.2], [0.4, 1.6], [0, 0], [2, 7], SPARK, () => lies); } },
+    fall: {
+      hurl: 7.5, slump: (_f, lx, lz) => ({ wait: 0, give: 0, up: 2.6, ...flip(lx, lz, 1), lie: 0.22, tip: 40, bounce: 0.3, curl: true }),
+      land(f, hard, first) { thud(f, hard, first); if (first) f.popAll(); },
+      rest: 2.4, fade: 1.1,
+    },
+    // a blast: farther, higher, over and over, and it leaves legs where it lands
+    force: {
+      hurl: 14, slump: (_f, lx, lz) => ({ wait: 0, give: 0, up: 4.2, turn: RS(5), ...flip(lx, lz, 3), lie: 0.22, tip: 60, bounce: 0.34, curl: true }),
+      land(f, hard, first) { thud(f, hard, first); if (first) { f.popAll(); f.shed(2); } },
+      rest: 2.2, fade: 1.1,
+    },
+    // fire: it thrashes where it stands till its sac boils over, rolls onto its side, and burns down to nothing
+    burn: {
+      slump: (_f, lx) => ({ wait: 0.3, give: 0.35, pitch: 0, roll: (lx >= 0 ? -1 : 1) * 2.2, lie: 0.18, tip: 9, bounce: 0.15, curl: true }),
+      beats: [[0.42, (f) => f.popAll(1)]], tick: burning,
+      land(f, hard, first) { thud(f, hard, first); if (first) cinders(f, 10); },
+      rest: 0.9, fade: 1.7, edge: EMBER,
+    },
+    // current: it stands locked and shaking till its sac lets go, and then there is nothing holding it up at all
+    shock: {
+      seize: 0.6, slump: (_f, lx) => ({ wait: 0, give: 0.06, pitch: 0, roll: (lx >= 0 ? -1 : 1) * 0.35, lie: 0.17, tip: 6, bounce: 0.1, curl: true }),
+      beats: [[0.45, (f) => f.popAll()]], tick: held(0.6),
+      land(f, hard, first) { thud(f, hard, first); if (first) smoke(f, 3); },
+      rest: 2, fade: 1.2, edge: SPARK,
+    },
   },
-  // a stilt goes, and it comes down from its height like a felled thing; the lantern rolls out of the wreck still lit
+  // Six metres of it, and it comes down like a felled thing. Steel takes a stilt from under it: it hangs a moment over
+  // the corner it has lost, then the others give and the whole height of it goes over that way and hits the ground;
+  // its lantern comes loose and rolls off still lit, its stilts fall flat one after another, its hooks reach once more.
   tenter: {
-    fall: { dur: 1.25, beats: [[0.04, (f) => f.sever()], [0.5, (f) => f.popNext()], [0.72, (f) => f.popNext()]], done(f) { topple(f, 1); f.strew([0.3, 1.4], [0.3, 1.6], [0.4, 1.6], [1, 5], EMBER); } },
-    force: { dur: 0.3, done(f) { f.popAll(); Sound.at('chitin_crack', f.x, f.z, 0.9, R(0.9, 1.1)); f.strew([1.5, 4.5], [2, 5.5], [3, 8], [5, 14], EMBER); } },
-    burn: { dur: 1.3, beats: [[0.3, (f) => f.popNext(1)], [0.5, (f) => f.popNext(1)], [0.68, (f) => f.popNext(1)]], tick(f) { f.burn = Math.max(f.burn, 0.6); }, done(f) { topple(f, 0); f.strew([0.5, 2.5], [0.5, 2.5], [0.5, 2], [2, 8], EMBER, hot); } },
-    shock: { dur: 1.5, beats: [[0.5, (f) => f.popNext()], [0.72, (f) => f.popNext()], [0.94, (f) => f.popNext()]], tick(f, t) { if (t < 0.95) f.shock = Math.max(f.shock, 0.3); }, done(f) { topple(f, 0); smoke(f, 5); f.strew([0.2, 1], [0.2, 1], [0, 0], [1, 4], SPARK, () => lies); } },
+    fall: {
+      slump: (_f, lx, lz) => ({ wait: 0.22, give: 0.55, ...over(lx, lz, 1.35), lie: 0.36, tip: 5.5, bounce: 0.16 }),
+      beats: [[0.04, (f) => f.sever()], [0.45, (f) => f.popNext(0, 'lantern')], [0.8, (f) => f.popNext(0, 'lantern')]],
+      land(f, hard, first) { thud(f, hard, first); if (first) spill(f); },
+      after: [[1.2, (f) => smoke(f, 2)]],
+      rest: 3.2, fade: 1.6,
+    },
+    // a blast takes all of it off its feet at once, and it lands in a heap with stilts broken off under it
+    force: {
+      hurl: 9, slump: (_f, lx, lz) => ({ wait: 0, give: 0.1, up: 1.4, turn: RS(1.2), ...over(lx, lz, 1.45), lie: 0.36, tip: 8, bounce: 0.2 }),
+      land(f, hard, first) { thud(f, hard * 1.2, first); if (first) { f.popAll(); f.shed(2); } },
+      rest: 3, fade: 1.6,
+    },
+    // fire: it stands writhing while its sacs boil and burst, then its stilts go and it comes down burning
+    burn: {
+      slump: (_f, lx, lz) => ({ wait: 0.55, give: 0.7, ...over(lx, lz, 1.2), lie: 0.36, tip: 4.5, bounce: 0.12 }),
+      beats: [[0.3, (f) => f.popNext(1)], [0.5, (f) => f.popNext(1)], [0.68, (f) => f.popNext(1)]], tick: burning,
+      land(f, hard, first) { thud(f, hard, first); if (first) { f.popAll(1); cinders(f, 26); } },
+      rest: 1.1, fade: 2, edge: EMBER,
+    },
+    // current: every stilt locked straight and shaking while its organs overload; then it is let go, and drops where it stood
+    shock: {
+      seize: 0.95, slump: (_f, lx, lz) => ({ wait: 0, give: 0.1, pitch: lz * 0.2, roll: (lx >= 0 ? -1 : 1) * 0.4, lie: 0.36, tip: 3.5, bounce: 0.12 }),
+      beats: [[0.5, (f) => f.popNext()], [0.72, (f) => f.popNext()], [0.94, (f) => f.popNext()]], tick: held(0.95),
+      land(f, hard, first) { thud(f, hard, first); if (first) smoke(f, 5); },
+      rest: 2.8, fade: 1.4, edge: SPARK,
+    },
   },
-  // its bell empties and sinks, and it comes down in a heap of its own tendrils, which go on whipping
+  // What holds it up is its own light. Steel lets that out: its organs go dark one after another, the bell sags and
+  // lists, sinks, and then drops; it flattens on the ground and shudders, its tendrils come down about it, and the
+  // last of its current crawls out along them.
   distaff: {
-    fall: { dur: 1.05, beats: [[0.1, (f) => f.popNext()], [0.4, (f) => f.popNext()]], done(f) { f.popAll(); FX.puff(f.x, f.y + 0.2, f.z, 3, 0.14, 1.6, 0.5, 0.5); f.strew([0.3, 1.5], [0.2, 1.2], [0.3, 1.2], [1, 4], VIOLET, (p) => (p.def.limb ? { twitch: R(2, 3.2), vy: R(1, 2.5) } : {})); } },
-    force: { dur: 0.22, done(f) { f.popAll(); f.strew([1.5, 5], [2, 5.5], [3, 8], [6, 16], VIOLET, (p) => (p.def.limb ? { twitch: R(1.5, 2.5) } : {})); } },
-    burn: { dur: 1.1, beats: [[0.25, (f) => f.popNext(1)], [0.45, (f) => f.popNext(1)], [0.62, (f) => f.popNext(1)]], tick(f) { f.burn = Math.max(f.burn, 0.6); }, done(f) { blast(f.x, f.y + 0.5, f.z, 0.7, 0, 0); f.strew([0.8, 3], [0.5, 3], [0.5, 2], [3, 10], EMBER, hot); } },
-    shock: { dur: 1.4, beats: [[0.45, (f) => f.popNext()], [0.68, (f) => f.popNext()], [0.9, (f) => f.popNext()]], tick(f, t) { if (t < 0.95) f.shock = Math.max(f.shock, 0.3); }, done(f) { smoke(f, 4); f.strew([0.2, 1], [0.2, 0.8], [0, 0], [1, 4], SPARK, (p) => ({ smoke: 3, twitch: p.def.limb ? R(0.6, 1.4) : 0 })); } },
+    fall: {
+      slump: (_f, lx, lz) => ({ wait: 0.15, give: 1, drag: 1.5, pitch: lz * 0.3, roll: -lx * 0.3, lie: 0.33, tip: 2.4, bounce: 0.1 }),
+      beats: [[0.1, (f) => f.popNext()], [0.5, (f) => f.popNext()]],
+      land(f, hard, first) { thud(f, hard, first); if (first) { f.popAll(); FX.puff(f.x, f.y + 0.2, f.z, 3, 0.14, 1.6, 0.5, 0.5); } },
+      after: [[0.35, leak], [0.8, leak], [1.5, leak]],
+      rest: 3, fade: 1.5,
+    },
+    force: {
+      hurl: 10, slump: (_f, lx, lz) => ({ wait: 0, give: 0.05, up: 1.2, turn: RS(2), drag: 0.5, pitch: lz * 0.36, roll: -lx * 0.36, lie: 0.34, tip: 6, bounce: 0.2 }),
+      land(f, hard, first) { thud(f, hard, first); if (first) { f.popAll(); FX.puff(f.x, f.y + 0.2, f.z, 3, 0.14, 1.6, 0.5, 0.5); } },
+      rest: 2.6, fade: 1.4,
+    },
+    // fire: its organs burst hot as it sinks, and what is left of the bell goes up when it lands
+    burn: {
+      slump: (_f, lx, lz) => ({ wait: 0.4, give: 0.8, drag: 1.2, pitch: lz * 0.3, roll: -lx * 0.3, lie: 0.33, tip: 2.6, bounce: 0.1 }),
+      beats: [[0.25, (f) => f.popNext(1)], [0.45, (f) => f.popNext(1)], [0.62, (f) => f.popNext(1)]], tick: burning,
+      land(f, hard, first) { thud(f, hard, first); if (first) { f.popAll(1); cinders(f, 18); } },
+      rest: 1, fade: 1.8, edge: EMBER,
+    },
+    // current: its tendrils stand out stiff and its organs go one by one; then it falls like a stone, and smokes
+    shock: {
+      seize: 0.9, slump: (_f, lx, lz) => ({ wait: 0, give: 0.08, pitch: lz * 0.2, roll: -lx * 0.2, lie: 0.32, tip: 4, bounce: 0.14 }),
+      beats: [[0.45, (f) => f.popNext()], [0.68, (f) => f.popNext()], [0.9, (f) => f.popNext()]], tick: held(0.9),
+      land(f, hard, first) { thud(f, hard, first); if (first) smoke(f, 4); },
+      rest: 2.6, fade: 1.4, edge: SPARK,
+    },
   },
 };
-/** The tenter is down: what it carried under it comes loose and rolls off, still alight (if it still has it). */
-function topple(f: Foe, lit: number): void {
-  const c = f.organ, go = f.falling;
-  FX.dust(f.x + go[0] * 1.4, f.y, f.z + go[1] * 1.4, 1.2, go[0], go[1]); VFX.punch(go[0] || 0.5, go[1] || 0.5, 2.5); Sound.at('chitin_crack', f.x, f.z, 1, R(0.8, 0.95)); Sound.at('hit_heavy', f.x, f.z, 0.5, R(0.9, 1.05));
-  if (lit) f.body.release((p) => p.def.name === 'lantern', () => ({ vx: go[0] * R(2.6, 3.6) + RS(0.6), vy: R(0.8, 1.6), vz: go[1] * R(2.6, 3.6) + RS(0.6), spin: 4, life: R(7.5, 9), edge: c, lit: 5.5, roll: true }));
-  else f.popAll();
-}
 
 // ------------------------------------------------------------------ who lives where
 /**
@@ -706,7 +886,7 @@ export const Foes = {
     Debris.update(dt, nav);
     // what they keep off the ground, and the light their organs lay on it: the nearest of them get both
     const near = L.filter((q) => q.awake).sort((p, q) => Math.hypot(p.x - h.x, p.z - h.z) - Math.hypot(q.x - h.x, q.z - h.z));
-    for (const f of near) if (f.alive) f.shade();
+    for (const f of near) if (f.alive || f.lain) f.shade();
     OrganLight.begin();
     // (the tall ones carry their light clear of the ground, and it falls straight under them)
     for (const f of near) if (f.shine > 0) OrganLight.put(f.x, f.y, f.z, 1.3 + f.def.height * 0.9 + f.r, f.organ, f.shine * (f.def.big ? 0.5 : 0.36), f.def.height > 2.4 ? 0 : f.r * 1.15);

@@ -297,7 +297,7 @@ const floraPatch: Patch = {
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.012, .011, .01), burnt*.94);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.6, .7, .84), frost*(.4 + .45*vFl.x));
     // what stands in it keeps the light off it, as off the ground
-    diffuseColor.rgb *= occAt(vWPos, vec3(0., 1., 0.)); }`,
+    { vec2 frO = occAt(vWPos, vec3(0., 1., 0.)); diffuseColor.rgb *= frO.x*frO.y; } }`,
   fsSurface: 'roughnessFactor = mix(mix(mix(.86, .26, clamp(vFl.w, 0., 1.)), .93, step(1.5, vFl.w)), .3, smoothstep(.12, .5, vLd.a)*.6);',
   fsNormal: 'normal = normalize((viewMatrix*vec4(normalize(vFlN), 0.)).xyz); if (normal.z < 0.) normal = -normal;',
   fsEmissive: /* glsl */ `{

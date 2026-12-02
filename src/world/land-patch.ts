@@ -17,7 +17,7 @@ vec3 landBB(float t){ t = clamp(t, 0., 1.15); float q = t*t; return vec3(1., .09
 // degrees heading toward (-x, -z). LD_V is that heading on the ground, LD_TAN the fall per metre travelled.
 const PARS = /* glsl */ `
 uniform float uLandPx;
-float ldOn, ldNflat, ldNrepK, ldR, ldRT, ldM, ldMT, ldA, ldAT; vec3 ldNadd, ldNrep, ldEmit;
+float ldOn, ldNflat, ldNrepK, ldR, ldRT, ldM, ldMT, ldA, ldAT; vec3 ldNadd, ldNrep, ldEmit; vec2 ldOcc;
 #define LD_PLATE .95
 #define LD_FRAG 3.4
 #define LD_OVER(acc, tr, val, a) { float ldk = clamp(a, 0., 1.); acc = acc*(1. - ldk) + (val)*ldk; tr *= 1. - ldk; }
@@ -285,8 +285,18 @@ const ALBEDO = /* glsl */ `{
     }
     diffuseColor.rgb = alb;
   }
-  /* what stands on it keeps the light off it */
-  diffuseColor.rgb *= occAt(vWPos, normalize((vec4(normalize(vNormal), 0.)*viewMatrix).xyz));
+  /* what stands on it keeps the light off it (taken out of the light itself, below) */
+  ldOcc = occAt(vWPos, normalize((vec4(normalize(vNormal), 0.)*viewMatrix).xyz));
+}`;
+// A body's dark on the ground. Wet ground is lit by the sky it mirrors far more than by the key, so a shadow that only
+// took the key's light away could hardly be seen: here what stands on the ground takes its share out of everything
+// that reaches it, and where the key itself is cut off (vdKey) some of the sky's light goes with it, since the bright
+// part of the sky is the part about the key. What the ground gives off by itself (heat, a strike's channel) is left.
+const LIGHT = /* glsl */ `{
+  float ldK = ldOcc.x*ldOcc.y*mix(1., vdKey, .42);
+  reflectedLight.directDiffuse *= ldOcc.x; reflectedLight.directSpecular *= ldOcc.x;
+  reflectedLight.indirectDiffuse *= ldK; reflectedLight.indirectSpecular *= ldK;
+  vdRefl *= mix(1., ldK, .6);
 }`;
 
 /** The patch: `pars` is LAND_PARS (so the declarations match everything else that reads the maps). */
@@ -300,6 +310,7 @@ export function landPatch(pars: string, uniforms: Record<string, IUniform>): Pat
     fsNormal: /* glsl */ `if (ldOn > 0.){ vec3 ldn = normalize(mix(normal, nonPerturbedNormal, ldNflat) + (viewMatrix*vec4(ldNadd, 0.)).xyz);
       normal = normalize(mix(ldn, normalize((viewMatrix*vec4(ldNrep, 0.)).xyz), ldNrepK)); }`,
     fsEmissive: 'totalEmissiveRadiance += ldEmit;',
+    fsLight: LIGHT,
     fsEnd: 'if (ldOn > 0.) gl_FragColor.a = gl_FragColor.a*ldAT + ldA;',
   };
 }

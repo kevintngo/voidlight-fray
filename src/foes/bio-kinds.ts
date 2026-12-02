@@ -109,18 +109,19 @@ function spinneret(): Blueprint {
     legs.push({ up: 'up' + i, low: 'low' + i, hip: [sx * 0.14, 0, cz * 0.19], l1: 0.3, l2, home: [sx * reach, cz * reach + (front ? 0.08 : 0)], pole: [sx * 0.6, 1, cz * 0.6], group: (i + (i >> 1)) % 2 });
   }
   return {
-    links, legs, ride: 0.24, height: 0.58, stride: 0.24, stepH: 0.13, pace: [0.05, 0.13], give: 0.5, bio: BIO.spinneret, wear: [0.6, 0.18, 0.45],
+    links, legs, ride: 0.24, height: 0.58, stride: 0.24, stepH: 0.13, pace: [0.05, 0.13], weight: 0.03, heft: 1.15, give: 0.5, bio: BIO.spinneret, wear: [0.6, 0.18, 0.45],
     pose(b: Body, m: Motion, dt: number): void {
-      const { tell, go, down } = act(m, 'pounce'), run = sat(b.speed / 5), flinch = m.state === 'hit' ? 1 - smooth(m.st / 0.3) : 0, end = dying(m), curl = smooth(end * 1.6);
+      const { tell, go, down } = act(m, 'pounce'), run = sat(b.speed / 5), flinch = m.state === 'hit' ? 1 - smooth(m.st / 0.3) : 0, end = dying(m), F = b.slump;
       // low and close to the ground, never quite still; it crouches before it leaps, and comes down on its needles
-      b.hy = -0.05 * (1 - b.alert) + Math.sin(b.t * 2.6) * 0.007 + Math.sin(b.gait * 26) * 0.012 * run - 0.1 * tell * (1 - go) + 0.05 * Math.sin(go * PI) - 0.11 * down - 0.08 * flinch + 0.1 * m.shock - 0.12 * curl;
+      b.hy = -0.05 * (1 - b.alert) + Math.sin(b.t * 2.6) * 0.007 + Math.sin(b.gait * 26) * 0.012 * run - 0.1 * tell * (1 - go) + 0.05 * Math.sin(go * PI) - 0.11 * down - 0.08 * flinch + 0.1 * m.shock;
       b.hz = -0.07 * tell * (1 - go) + 0.1 * down;
       b.pitch = clamp(-b.surge * 0.012, -0.3, 0.3) - 0.32 * tell * (1 - go) + (go > 0 && go < 1 ? -0.5 + 1.1 * go : 0) + 0.4 * down + Math.sin(b.t * 37) * 0.3 * m.burn;
-      b.roll = clamp(b.spin * 0.035, -0.3, 0.3) + Math.sin(b.t * 41) * 0.12 * flinch + Math.sin(b.t * 29) * 0.35 * m.burn + 0.5 * curl;
+      b.roll = clamp(b.spin * 0.035, -0.3, 0.3) + Math.sin(b.t * 41) * 0.12 * flinch + Math.sin(b.t * 29) * 0.35 * m.burn;
       b.twist = Math.sin(b.t * 23) * 0.3 * m.burn;
       // the sac breathes, and swells as it gathers itself
-      b.pulse = 0.55 + 1.1 * b.alert + 3.5 * tell * (1 - go) + 5 * m.burn + 6 * m.shock; b.glow = 0.75 + 0.9 * tell + 0.5 * go + m.burn;
-      b.swell = 0.012 * (0.5 + 0.5 * Math.sin(b.beat * TAU)) + 0.02 * tell + 0.03 * end; b.flare = Math.max(sat(end * 1.5 - 0.3), m.burn * 0.35);
+      b.pulse = 0.55 + 1.1 * b.alert + 3.5 * tell * (1 - go) + 5 * m.burn + 6 * m.shock; b.glow = (0.75 + 0.9 * tell + 0.5 * go + m.burn) * (F ? 1 - 0.8 * sat(b.ft / 1.2) : 1);
+      // (fire and current whiten the sac before it goes; steel only lets the light out of it)
+      b.swell = 0.012 * (0.5 + 0.5 * Math.sin(b.beat * TAU)) + 0.02 * tell + 0.03 * end; b.flare = Math.max(sat(Math.max(dying(m, 'burn'), dying(m, 'shock')) * 1.5 - 0.3), m.burn * 0.35);
       b.L.sac.rotation.x = b.rock2 * -0.9 + Math.sin(b.t * 3.1) * 0.03 + 0.3 * tell; b.L.sac.rotation.z = b.tilt2 * -0.9;
       const tw = Math.max(0, Math.sin(b.t * 1.7) * Math.sin(b.t * 0.61 + 1) - 0.55) * 2.2;
       ease(b.L.feel, -0.2 + 0.25 * Math.sin(b.t * 5.3) * (0.3 + tw) - 0.5 * tell + 0.6 * down, clamp(m.look, -0.6, 0.6) + Math.sin(b.t * 7.1) * 0.25 * tw, 0, 18, dt);
@@ -130,11 +131,12 @@ function spinneret(): Blueprint {
           // the needles: lifted and spread as it gathers, thrown forward in the air, driven down as it lands
           const k = Math.max(tell, down, go > 0 ? 1 : 0);
           if (k > 0.001) b.reach(i, sx * (0.34 - 0.2 * go - 0.06 * down), 0.3 * tell * (1 - go) + 0.12 * go * (1 - go) * 4 - (b.bp.ride - 0.02) * down * 0.6, 0.42 + 0.34 * go + 0.25 * down, k);
-          else if (b.alert < 0.5 && tw > 0.3) b.reach(i, sx * 0.1, 0.02 + 0.05 * Math.sin(b.t * 19 + i * PI), 0.44, sat(tw - 0.3));
+          else if (!F && b.alert < 0.5 && tw > 0.3) b.reach(i, sx * 0.1, 0.02 + 0.05 * Math.sin(b.t * 19 + i * PI), 0.44, sat(tw - 0.3));
         } else if (go > 0 && go < 1) b.reach(i, h[0] * 0.75, -0.04, h[1] - 0.22, 0.9);
-        // current locks them out straight; dying, they draw in under it
-        if (m.shock > 0 && !end) b.reach(i, h[0] * 1.3, -b.bp.ride + 0.02, h[1] * 1.3, m.shock * 0.85);
-        if (curl > 0) b.reach(i, h[0] * 0.3, -0.02 + 0.1 * Math.sin(b.t * 31 + i * 1.7) * (1 - curl), h[1] * 0.3, curl);
+        // current locks them out straight
+        if (m.shock > 0 && !F) b.reach(i, h[0] * 1.3, -b.bp.ride + 0.02, h[1] * 1.3, m.shock * 0.85);
+        // dead, they are limp while it is in the air; once it is down they draw in over it, shaking, and the shaking dies
+        if (F && b.down >= 0) { const sh = Math.exp(-b.down * 2.2); b.reach(i, h[0] * 0.34 + Math.sin(b.t * 37 + i * 1.7) * 0.08 * sh, F.lie + 0.2 + Math.sin(b.t * 31 + i * 2.3) * 0.07 * sh, h[1] * 0.34 + Math.cos(b.t * 41 + i) * 0.08 * sh, 0.2 + 0.8 * smooth(b.down / 0.5)); }
       }
     },
   };
@@ -225,43 +227,48 @@ function tenter(): Blueprint {
     legs.push({ up: 'arm' + i, low: 'hook' + i, hip: [sx * 0.2, -0.08, 0.44], l1: 1.1, l2: 1.45, home: [sx * 0.2, 1], pole: [sx * 0.5, 1, 0.45], group: 2, arm: true });
   }
   return {
-    links, legs, ride: 2.45, height: 3.0, stride: 0.8, stepH: 0.6, pace: [0.3, 0.55], walk: { order: [0, 3, 1, 2], below: 1.7 }, weight: 0.45, give: 0.35, bio: BIO.tenter, wear: [0.62, 0.4, 0.5],
+    links, legs, ride: 2.45, height: 3.0, stride: 0.8, stepH: 0.6, pace: [0.3, 0.55], walk: { order: [0, 3, 1, 2], below: 1.7 }, weight: 0.9, heft: 2.6, stomp: 1.6, give: 0.35, bio: BIO.tenter, wear: [0.62, 0.4, 0.5],
     pose(b: Body, m: Motion, dt: number): void {
       const L = act(m, 'lunge'), J = act(m, 'jab'), walk = sat(b.speed / 1.3), see = notice(m), flinch = m.state === 'hit' ? 1 - smooth(m.st / 0.5) : 0;
-      const end = dying(m), seized = m.death === 'shock' ? 1 - smooth((end - 0.62) / 0.1) : 0, late = m.death === 'burn' ? 0.5 : m.death === 'shock' ? 0.66 : m.death === 'force' ? 0 : 0.12;
-      // its fall: slowly at first, as its stilts give, then all at once
-      const fall = end > 0 ? Math.pow(sat((end - late) / (1 - late)), 2.4) : 0;
+      // (dying of the current it is held locked till the current lets it go; how it falls after that is not this pose's to say)
+      const end = dying(m), F = b.slump, seized = end > 0 && m.death === 'shock' && !F ? 1 : 0, dim = F ? 1 - 0.8 * sat(b.ft / 1.6) : 1;
       // the spear: its hooks stay in the ground a moment after they land, and it has to pull them out
       const rear = L.tell * (1 - L.go) + 0.45 * see, stuck = m.move === 'lunge' && m.state === 'attack' ? (m.hit < 0 ? L.go * L.go : 1 - smooth((m.hit - 0.32) / Math.max(m.after - 0.4, 0.1))) : 0;
       const shake = (rear > 0.7 ? Math.sin(b.t * 47) * 0.012 : 0) + Math.sin(b.t * 31) * 0.05 * m.burn;
-      b.hy = Math.sin(b.t * 1.1) * 0.035 + Math.sin(b.gait * 3.9) * 0.05 * walk + 0.24 * rear - 1.05 * stuck + 0.12 * J.tell * (1 - J.hit) - 0.3 * J.down - 0.16 * flinch + 0.12 * m.shock - (b.bp.ride - 0.42) * fall + shake;
-      b.hz = Math.sin(b.t * 0.7) * 0.03 - 0.32 * rear + 0.55 * stuck + 0.12 * J.down + m.dz * 1.5 * fall;
-      b.hx = Math.sin(b.t * 0.83 + 1) * 0.04 + m.dx * 1.5 * fall + Math.sin(b.t * 13) * 0.06 * m.burn;
-      b.pitch = clamp(-b.surge * 0.01, -0.12, 0.12) + 0.05 * Math.sin(b.t * 0.9) - 0.4 * rear + 0.6 * stuck + 0.2 * J.down - 0.1 * J.tell * (1 - J.hit) - 0.25 * flinch + m.dz * 1.25 * fall + Math.sin(b.t * 17) * 0.2 * m.burn;
-      b.roll = clamp(b.spin * 0.03, -0.12, 0.12) + Math.sin(b.gait * 1.95) * 0.035 * walk - m.dx * 1.25 * fall + Math.sin(b.t * 21) * 0.16 * m.burn + (end > 0 && fall < 0.1 ? Math.sin(end * 40) * 0.07 : 0);
+      b.hy = Math.sin(b.t * 1.1) * 0.035 + Math.sin(b.gait * 3.9) * 0.05 * walk + 0.24 * rear - 1.05 * stuck + 0.12 * J.tell * (1 - J.hit) - 0.3 * J.down - 0.16 * flinch + 0.12 * m.shock + shake;
+      b.hz = Math.sin(b.t * 0.7) * 0.03 - 0.32 * rear + 0.55 * stuck + 0.12 * J.down;
+      b.hx = Math.sin(b.t * 0.83 + 1) * 0.04 + Math.sin(b.t * 13) * 0.06 * m.burn;
+      b.pitch = clamp(-b.surge * 0.01, -0.12, 0.12) + 0.05 * Math.sin(b.t * 0.9) - 0.4 * rear + 0.6 * stuck + 0.2 * J.down - 0.1 * J.tell * (1 - J.hit) - 0.25 * flinch + Math.sin(b.t * 17) * 0.2 * m.burn;
+      b.roll = clamp(b.spin * 0.03, -0.12, 0.12) + Math.sin(b.gait * 1.95) * 0.035 * walk + Math.sin(b.t * 21) * 0.16 * m.burn;
+      // what is left of its stilts shakes under it before they go
+      if (F && b.down < 0) b.lr = Math.sin(b.ft * 34) * 0.05 * Math.max(0, 1 - b.ft / 0.6);
       b.twist = Math.sin(b.t * 0.6) * 0.04 * (1 - b.alert) + Math.sin(b.t * 9) * 0.1 * m.burn;
       // the lantern hangs plumb whatever the body does, swings after a blow, and beats faster the nearer it is to striking
-      b.pulse = 0.4 + 0.8 * b.alert + 3.2 * rear + 2 * J.tell * (1 - J.hit) + 5 * m.burn + 6 * m.shock + 4 * end; b.glow = 0.7 + 0.9 * rear + 0.6 * stuck + 0.5 * J.tell + m.burn + 0.6 * see;
+      b.pulse = 0.4 + 0.8 * b.alert + 3.2 * rear + 2 * J.tell * (1 - J.hit) + 5 * m.burn + 6 * m.shock + 4 * end; b.glow = (0.7 + 0.9 * rear + 0.6 * stuck + 0.5 * J.tell + m.burn + 0.6 * see) * dim;
       b.swell = 0.012 * (0.5 + 0.5 * Math.sin(b.beat * TAU)) + 0.03 * rear + 0.06 * dying(m, 'burn') + 0.05 * dying(m, 'shock'); b.flare = Math.max(sat(dying(m, 'burn') * 2 - 0.5), sat(dying(m, 'shock') * 2.2 - 0.9), m.burn * 0.12);
-      ease(b.L.lantern, -b.pitch + b.rock2 * -1.6 + clamp(b.surge * 0.03, -0.5, 0.5) + Math.sin(b.t * 1.9) * 0.05, 0, -b.roll + b.tilt2 * -1.6 + clamp(b.spin * -0.12, -0.5, 0.5) + Math.sin(b.t * 1.5 + 2) * 0.04, 6, dt);
-      ease(b.L.head, 0.25 - 0.3 * rear + 0.5 * stuck + 0.2 * Math.sin(b.t * 0.8) * (1 - b.alert) - 0.5 * flinch + 0.4 * J.tell, clamp(m.look, -0.8, 0.8) + Math.sin(b.t * 0.47) * 0.5 * (1 - b.alert), Math.sin(b.t * 5.3) * 0.25 * see, 9, dt);
+      ease(b.L.lantern, clamp(-b.pitch - b.fp, -1.3, 1.3) + b.rock2 * -1.6 + clamp(b.surge * 0.03, -0.5, 0.5) + Math.sin(b.t * 1.9) * 0.05, 0, clamp(-b.roll - b.fr, -1.3, 1.3) + b.tilt2 * -1.6 + clamp(b.spin * -0.12, -0.5, 0.5) + Math.sin(b.t * 1.5 + 2) * 0.04, 6, dt);
+      // (dead, its head no longer follows him: it hangs)
+      if (F) ease(b.L.head, 0.75, 0, b.fr * -0.3, 4, dt);
+      else ease(b.L.head, 0.25 - 0.3 * rear + 0.5 * stuck + 0.2 * Math.sin(b.t * 0.8) * (1 - b.alert) - 0.5 * flinch + 0.4 * J.tell, clamp(m.look, -0.8, 0.8) + Math.sin(b.t * 0.47) * 0.5 * (1 - b.alert), Math.sin(b.t * 5.3) * 0.25 * see, 9, dt);
       b.L.crest.rotation.x = b.rock2 * -0.5 - 0.25 * rear;
       for (let i = 0; i < 4; i++) {
         const h = b.legs[i].def.home;
-        // the current locks its stilts out straight; falling, they fold in under it
-        if (m.shock > 0 || seized > 0) b.reach(i, h[0] * 1.18, 0, h[1] * 1.18, Math.max(m.shock, seized) * 0.8);
-        if (fall > 0) b.reach(i, h[0] * 1.5 + m.dx * 1.2, 0.02, h[1] * 1.5 + m.dz * 1.2, fall * 0.8);
+        // the current locks its stilts out straight (falling, they are the ground's: see Body.fall)
+        if (!F && (m.shock > 0 || seized > 0)) b.reach(i, h[0] * 1.18, 0, h[1] * 1.18, Math.max(m.shock, seized) * 0.8);
       }
       for (let i = 0; i < 2; i++) {
         const sx = i ? -1 : 1, preen = b.alert < 0.5 ? Math.max(0, Math.sin(b.t * 0.9 + i * 2.4) - 0.6) * 0.3 * Math.sin(b.t * 9 + i) : 0;
         // folded at its breast; lifted high and spread through the tell; driven into the ground where it chose
-        let p = hullAt(b, sx * (0.2 + 0.05 * Math.sin(b.t * 1.3 + i * 2)), -0.5 + preen + 0.07 * Math.sin(b.t * 1.7 + i * 3) - 1.2 * fall, 1.72 + 0.12 * preen + 0.1 * walk * Math.sin(b.gait * 3.9 + i * PI) - 0.5 * fall), x = p[0], y = p[1], z = p[2];
+        let p = hullAt(b, sx * (0.2 + 0.05 * Math.sin(b.t * 1.3 + i * 2)), -0.5 + preen + 0.07 * Math.sin(b.t * 1.7 + i * 3), 1.72 + 0.12 * preen + 0.1 * walk * Math.sin(b.gait * 3.9 + i * PI)), x = p[0], y = p[1], z = p[2];
         const lift = Math.max(rear, 0.7 * flinch, m.burn, i === 1 ? J.tell * (1 - J.hit) : 0);
         if (lift > 0) { p = hullAt(b, sx * (0.62 + 0.3 * m.burn * Math.sin(b.t * 19 + i * 2)), 1.75 + Math.sin(b.t * 43 + i) * 0.02 * rear + 0.3 * m.burn * Math.sin(b.t * 23 + i), -0.1 + 0.6 * m.burn); x += (p[0] - x) * lift; y += (p[1] - y) * lift; z += (p[2] - z) * lift; }
         if (stuck > 0) { x += (sx * 0.2 - x) * stuck; y += (0.04 - y) * stuck; z += (HOOK + 0.05 - z) * stuck; }
         if (i === 1 && J.down > 0) { x += (-0.08 - x) * J.down; y += (0.04 - y) * J.down; z += (JAB - z) * J.down; }
         if (m.shock > 0 || seized > 0) { const k = Math.max(m.shock, seized); p = hullAt(b, sx * 0.9, 0.5, 1.4); x += (p[0] - x) * k; y += (p[1] - y) * k; z += (p[2] - z) * k; }
-        b.reach(4 + i, x, Math.max(y, 0.04), z, 1);
+        if (!F) b.reach(4 + i, x, Math.max(y, 0.04), z, 1);
+        // dead: its hooks are thrown wide as it goes over; and once it is down they come up off the ground once more, slowly, and are let fall
+        else if (b.down < 0) b.reach(4 + i, sx * 1.1, 2.7, 1.3, 0.05 * sat(b.ft / 0.3));
+        else if (b.down > 0.7 && b.down < 1.9) b.reach(4 + i, sx * 0.7, 1.2, 1.6, 0.04 * Math.sin((b.down - 0.7) * 2.62) * (i ? 0.7 : 1));
       }
     },
   };
@@ -316,22 +323,26 @@ function distaff(): Blueprint {
     chains.push({ links: names, from: 'hull', at: [x * 0.44, -0.3, z * 0.44], len: LEN, grav: 10, keep: 0.05, out: [x * 0.16, -1, z * 0.16], firm: [0.16, 0.015] });
   }
   return {
-    links, legs: [], chains, ride: 2.2, height: 2.75, hover: true, stride: 1, stepH: 0, give: 0.9, bio: BIO.distaff, wear: [0.5, 0.14, 0.38],
+    links, legs: [], chains, ride: 2.2, height: 2.75, hover: true, stride: 1, stepH: 0, heft: 2, give: 0.9, bio: BIO.distaff, wear: [0.5, 0.14, 0.38],
     pose(b: Body, m: Motion, dt: number): void {
       const D = act(m, 'discharge'), W = act(m, 'lash'), see = notice(m), flinch = m.state === 'hit' ? 1 - smooth(m.st / 0.4) : 0, end = dying(m);
       const c = Math.cos(m.yaw), s = Math.sin(m.yaw), lx = m.vx * c - m.vz * s, lz = m.vx * s + m.vz * c;
       // it swims: the bell closes quickly and opens slowly, and each stroke lifts it
       const ph = (b.t * (0.55 + 0.25 * b.alert)) % 1, stroke = ph < 0.18 ? Math.sin((ph / 0.18) * HPI) : Math.pow(Math.cos(((ph - 0.18) / 0.82) * HPI), 2);
-      const charge = D.tell * (1 - D.hit), seized = m.death === 'shock' ? 1 - smooth((end - 0.68) / 0.08) : 0, late = m.death === 'burn' ? 0.55 : m.death === 'shock' ? 0.7 : m.death === 'force' ? 0 : 0.1;
-      const sag = end > 0 ? smooth((end - late * 0.5) / 0.5) : 0, fall = end > 0 ? Math.pow(sat((end - late) / (1 - late)), 2) : 0;
+      // (dying of the current it is held, stiff, till the current lets it go)
+      const F = b.slump, charge = D.tell * (1 - D.hit), seized = end > 0 && m.death === 'shock' && !F ? 1 : 0;
+      // let go, its bell empties: it sags as it sinks, and lists; where it lands it is pressed flat, and shudders like the jelly it is
+      const sag = F ? smooth((b.ft - 0.05) / 0.7) : 0, flat = F && b.down >= 0 ? smooth(b.down / 0.3) : 0;
       const squeeze = stroke * (0.07 + 0.03 * b.alert) * (1 - sag) + 0.1 * charge + 0.08 * W.tell * (1 - W.hit) - 0.16 * D.down - 0.1 * flinch + Math.sin(b.t * 27) * 0.06 * m.burn;
-      b.hull.scale.set(1 - squeeze + 0.16 * sag, 1 + squeeze * 1.3 - 0.58 * sag, 1 - squeeze + 0.16 * sag);
-      b.hy = Math.sin(b.t * 1.3) * 0.07 + (stroke - 0.4) * 0.09 * (1 - sag) + 0.3 * charge - 0.4 * D.down + 0.18 * see - 0.2 * flinch - (b.bp.ride - 0.34) * fall + Math.sin(b.t * 15) * 0.07 * m.burn;
-      b.hx = m.dx * 0.5 * fall + Math.sin(b.t * 11) * 0.07 * m.burn; b.hz = m.dz * 0.5 * fall - 0.25 * W.tell * (1 - W.hit) + 0.3 * W.down;
-      b.pitch = clamp(lz * 0.13, -0.4, 0.4) + Math.sin(b.t * 0.9) * 0.05 - 0.3 * W.tell * (1 - W.hit) + 0.4 * W.down + m.dz * 0.7 * fall + Math.sin(b.t * 19) * 0.25 * m.burn;
-      b.roll = clamp(-lx * 0.13, -0.4, 0.4) + Math.sin(b.t * 0.7 + 1) * 0.05 - m.dx * 0.7 * fall + Math.sin(b.t * 23) * 0.25 * m.burn + 0.5 * sag * Math.sin(end * 9);
+      const wide = 1 - squeeze + 0.16 * sag + 0.1 * flat - 0.4 * b.wob;
+      b.hull.scale.set(wide, Math.max(0.16, 1 + squeeze * 1.3 - 0.58 * sag + 0.55 * b.wob), wide);
+      b.hy = Math.sin(b.t * 1.3) * 0.07 + (stroke - 0.4) * 0.09 * (1 - sag) + 0.3 * charge - 0.4 * D.down + 0.18 * see - 0.2 * flinch + Math.sin(b.t * 15) * 0.07 * m.burn;
+      b.hx = Math.sin(b.t * 11) * 0.07 * m.burn; b.hz = -0.25 * W.tell * (1 - W.hit) + 0.3 * W.down;
+      b.pitch = clamp(lz * 0.13, -0.4, 0.4) + Math.sin(b.t * 0.9) * 0.05 - 0.3 * W.tell * (1 - W.hit) + 0.4 * W.down + Math.sin(b.t * 19) * 0.25 * m.burn;
+      b.roll = clamp(-lx * 0.13, -0.4, 0.4) + Math.sin(b.t * 0.7 + 1) * 0.05 + Math.sin(b.t * 23) * 0.25 * m.burn;
+      if (F && b.down < 0) { b.lr = 0.34 * sag * Math.sin(b.ft * 7); b.lp = 0.2 * sag * Math.sin(b.ft * 5.3 + 1); }
       b.twist = b.t * 0.12 * (1 - b.alert) + (charge > 0 ? Math.sin(b.t * 53) * 0.03 * charge : 0);
-      b.pulse = 0.35 + 0.6 * b.alert + 4 * charge + 2 * W.tell + 5 * m.burn + 6 * m.shock + 3 * end; b.glow = (0.65 + 1.2 * charge + 1.5 * D.down + 0.5 * W.tell + 0.6 * see + m.burn) * (1 - 0.75 * sag * (m.death === 'fall' ? 1 : 0));
+      b.pulse = 0.35 + 0.6 * b.alert + 4 * charge + 2 * W.tell + 5 * m.burn + 6 * m.shock + 3 * end; b.glow = (0.65 + 1.2 * charge + 1.5 * D.down + 0.5 * W.tell + 0.6 * see + m.burn) * (1 - 0.8 * sag);
       b.swell = 0.01 * stroke + 0.035 * charge + 0.05 * dying(m, 'burn') + 0.05 * dying(m, 'shock'); b.flare = Math.max(D.down * 0.7, sat(charge * 2 - 1.4) * 0.45, sat(dying(m, 'burn') * 2 - 0.6), sat(dying(m, 'shock') * 2 - 0.9), m.burn * 0.12);
       for (let i = 0; i < N; i++) {
         const ch = b.chains[i], o = ch.def.out, a = ((i + 0.5) / N) * TAU, front = Math.cos(a) > 0.2;
@@ -343,8 +354,11 @@ function distaff(): Blueprint {
         // the lash: the front ones drawn up and back, and thrown
         if (front && W.tell > 0) { if (W.hit <= 0) b.whip(i, Math.sin(a) * 1.4, 3.1, -0.7, 0.45 * W.tell); else b.whip(i, Math.sin(a) * 0.35, 1.0 + 0.3 * Math.sin(i * 5), Math.min(m.dist, 2.6) - 0.2, 0.9 * W.down); }
         if (see > 0) { ch.ox += o[0] * 5 * see; ch.oz += o[2] * 5 * see; ch.oy = -1 + 0.5 * see; ch.firm = 1 + 3 * see; }
-        if (m.shock > 0 || seized > 0) { const k = Math.max(m.shock, seized); ch.ox = o[0] * 7; ch.oz = o[2] * 7; ch.oy = -0.25; ch.firm = 1 + 5 * k; }
-        if (m.burn > 0.05 || flinch > 0.3 || (end > 0 && !seized)) b.flail(i, 9 * Math.max(m.burn, flinch * 0.6, end > 0 ? 1 - fall * 0.5 : 0), dt);
+        if (!F && (m.shock > 0 || seized > 0)) { const k = Math.max(m.shock, seized); ch.ox = o[0] * 7; ch.oz = o[2] * 7; ch.oy = -0.25; ch.firm = 1 + 5 * k; }
+        // dead, nothing floats them: they whip as it sinks, come down about it, and what is left in them twitches itself out
+        const whip = F ? (b.down < 0 ? 0.8 : 0.5 * Math.exp(-b.down * 2.5)) : 0;
+        if (F) { ch.firm = 0.04; ch.g = 2.4; }
+        if (m.burn > 0.05 || flinch > 0.3 || whip > 0.02) b.flail(i, 9 * Math.max(m.burn, flinch * 0.6, whip), dt);
       }
     },
   };

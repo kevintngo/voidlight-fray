@@ -129,6 +129,8 @@ export interface Patch {
   fsEmissive?: string;
   /** last: may change gl_FragColor.rgb */
   fsEnd?: string;
+  /** after the lights are summed: may scale reflectedLight.*, and vdRefl (the share of the sky's mirror left to the reflection pass). vdKey is how much of the key reached here (1 lit, 0 in its shadow) */
+  fsLight?: string;
 }
 
 const BAYER = /* glsl */ `
@@ -167,7 +169,10 @@ const ORM_AO = /* glsl */ `#if ${ORM}
 
 // Rain on a surface. What is porous soaks and goes dark; water lies on it as a film that takes the roughness out of it,
 // thickest on what faces the sky; down what is steep it runs in threads; and what faces up is rippled where drops land.
-const WET_PARS = 'uniform float uWet, uRain; uniform vec4 uStormFlash; vec3 vdGN; float vdFilm, vdRefl;\n';
+const WET_PARS = 'uniform float uWet, uRain; uniform vec4 uStormFlash; vec3 vdGN; float vdFilm, vdRefl, vdKey = 1.;\n';
+// The key's shadow, as the lights work it out, kept: the renderer multiplies it into the key's colour and forgets it.
+const KEY_FROM = 'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ]';
+const LIGHTS_KEY = ShaderChunk.lights_fragment_begin.replace(KEY_FROM, KEY_FROM.replace('*= (', '*= vdKey = ('));
 /** A patch that says only: this is a body out in the rain. */
 export const BODY: Patch = { key: 'body', body: true };
 const wetSurface = (k: number, body: boolean): string => body ? /* glsl */ `{
@@ -271,7 +276,8 @@ export function patch<T extends Material>(m: T, ...patches: Patch[]): T {
       .replace('#include <common>', '#include <common>\n' + G_OUT + 'varying vec3 vWPos; uniform float uTime;\n' + GLSL_NOISE_TEX + BAYER + WET_PARS + GLINT_PARS + GLSL_RIPPLE + join((p) => p.fsPars))
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + join((p) => p.fsAlbedo))
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n' + ORM_METAL + join((p) => p.fsSurface) + '\n' + wetSurface(wet, body))
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n' + ORM_AO + (solid ? REFL : ''))
+      .replace('#include <lights_fragment_begin>', LIGHTS_KEY)
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n' + ORM_AO + (solid ? REFL : '') + join((p) => p.fsLight))
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + join((p) => p.fsNormal) + '\n' + (body ? '' : WET_NORMAL))
       .replace('#include <opaque_fragment>', (solid ? (body ? RIM : GLINT) : '') + '#include <opaque_fragment>')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + join((p) => p.fsEmissive))
