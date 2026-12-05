@@ -4,17 +4,18 @@
 // (What is measured is in plan.ts; this file builds it, in order, and says what the light and the air are.)
 import { ClampToEdgeWrapping, DataTexture, DataUtils, Frustum, HalfFloatType, LinearFilter, Matrix4, RedFormat, SRGBColorSpace, TextureLoader, Vector2, Vector3, Vector4, type MeshStandardMaterial, type Texture } from 'three';
 import { damp, vnoise } from '../../core/math';
-import { fetchAsset } from '../../core/device';
+import { LITE, fetchAsset } from '../../core/device';
 import { makeEnvironment } from '../../engine/environment';
 import { ASSETS } from '../../engine/assets';
 import { Contact, OCC_PARS, OCC_U } from '../../engine/contact';
 import { Lights } from '../../engine/lights';
 import { World, patch, type Patch } from '../../engine/materials';
+import { Mirror } from '../../engine/mirror';
 import { FX } from '../../engine/particles';
-import { renderer, scene } from '../../engine/post/pipeline';
+import { Q, renderer, scene } from '../../engine/post/pipeline';
 import { GRADEU, OUTU, RESU, VOLU } from '../../engine/post/shaders';
 import { GLSL_ROOF, LENS, ROOF, STORM, uBlight, uRes, uTime } from '../../engine/uniforms';
-import { camera } from '../../engine/view';
+import { CAM, camera } from '../../engine/view';
 import { BLADE, type Hero } from '../../hero/hero';
 import { B } from '../builder';
 import { Land } from '../land';
@@ -26,10 +27,11 @@ import { Air, WIND } from './air';
 import { Fire } from './fire';
 import { buildGround } from './ground';
 import { PACK_GLSL, Pack, SNOW_DUST, packU } from './pack';
-import { BOUNDS, FACE, FLOOR, GATE, HALL, KEY, NAVE, STAIR, START, floorY, groundY, inside, standY, walkable } from './plan';
+import { BOUNDS, DESCENT, FACE, FLOOR, GATE, HALL, KEY, NAVE, STAIR, START, floorY, groundY, inside, standY, walkable } from './plan';
 import { FIRES, GLOW, VISTA, placeProps } from './props';
-import { buildShell, shellGround, shellWalls } from './shell';
+import { buildShell, shellGround, shellWalls, updateHeld } from './shell';
 import { Snow } from './snow';
+import { Still } from './still';
 
 /** Where the Vigil's packs will keep (none yet): the two terraces. */
 export const VIGIL_PACKS: Array<[number, number, number, number]> = [];
@@ -51,10 +53,10 @@ const uStair = { value: new Vector4(STAIR.z0, STAIR.z1, STAIR.y0, (STAIR.y1 - ST
  */
 const vigilWorld: Patch = {
   key: 'vigil',
-  uniforms: { ...ROOF, ...packU, ...OCC_U, uVgDepth: uDepth, uVgLay: uSnowLay, uVgBounce: uBounce, uVgStair: uStair, uVgStairB: uStairB },
+  uniforms: { ...ROOF, ...packU, ...OCC_U, uVgDepth: uDepth, uVgLay: uSnowLay, uVgBounce: uBounce, uVgStair: uStair, uVgStairB: uStairB, uVgClip: Mirror.uClip },
   vsPars: 'uniform vec2 uVgDepth;',
   vsEnd: /* glsl */ `{ float vgW = gl_Position.w; if (vgW > 300.){ float vgL = 300. + 1080.*(1. - exp(-(vgW - 300.)/1080.)); gl_Position.z = (uVgDepth.x - uVgDepth.y/vgL)*vgW; } }`,
-  fsPars: GLSL_ROOF + PACK_GLSL + OCC_PARS + /* glsl */ `uniform vec3 uRoofAmb, uVgBounce; uniform float uVgLay; uniform sampler2D tVgLat; uniform vec4 uVgLat, uVgStair; uniform vec2 uVgStairB;
+  fsPars: GLSL_ROOF + PACK_GLSL + OCC_PARS + /* glsl */ `uniform vec3 uRoofAmb, uVgBounce; uniform float uVgLay, uVgClip; uniform sampler2D tVgLat; uniform vec4 uVgLat, uVgStair; uniform vec2 uVgStairB;
 float vgLay = 0., vgRoof = 0., vgH = 1e3, vgDp = 0., vgRime = 0., vgBank = 0.;
 /* the ground's height under g, from the lattice its own mesh was laid on (a point a metre); a long way down where the lattice does not reach */
 float vgGround(vec2 g){
@@ -63,6 +65,8 @@ float vgGround(vec2 g){
   return mix(mix(texelFetch(tVgLat, i, 0).r, texelFetch(tVgLat, i + ivec2(1, 0), 0).r, f.x), mix(texelFetch(tVgLat, i + ivec2(0, 1), 0).r, texelFetch(tVgLat, i + ivec2(1, 1), 0).r, f.x), f.y); }
 `,
   fsAlbedo: /* glsl */ `{
+    // (a mirror floor's own eye is under the floor: it is shown nothing that is)
+    if (vWPos.y < uVgClip) discard;
     // (snow blows in at a door as far as the wind takes it, which is not a ruled line across the floor)
     vgRoof = roofed(vWPos + vec3(0., 0., (fn(vWPos.xz*.8 + 3.) - .4)*2.6));
   #if !defined(VD_BODY) && !defined(VD_OWN)
@@ -89,6 +93,10 @@ float vgGround(vec2 g){
       { float vgO = 1. - vgRoof, vgL = dot(diffuseColor.rgb, vec3(.3, .55, .15));
         diffuseColor.rgb = mix(diffuseColor.rgb, vgL*vec3(.93, .98, 1.1), .42*vgO);
         vgRime = smoothstep(.5, .86, fn(vWPos.xz*.55 + vWPos.y*.8 + 11.)*.75 + fn(vWPos.xz*2.7 - vWPos.y*2.1)*.25 + .22*vgUp)*vgO;
+      #ifdef VG_FIRE
+        // (a torch keeps its own fire's reach clear: no rime above its knee)
+        vgRime *= 1. - smoothstep(.8, 1.5, vgH);
+      #endif
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.47, .53, .64), vgRime*.34); }
     #endif
       // snow banked against the foot of it: as high as the snow is deep there, and never to a line
@@ -98,6 +106,10 @@ float vgGround(vec2 g){
       vgBank = (1. - smoothstep(vgB2*.5, vgB2, vgH + (fn(vWPos.xz*7. + vWPos.y*5.) - .5)*.06))*smoothstep(.004, .03, vgBk)*uVgLay*(1. - vgRoof);
       vgLay = max(vgLay, vgBank);
       vgLay *= uVgLay*(1. - vgRoof);
+    #ifdef VG_FIRE
+      // (nor snow: none lies on coals, nor on the can they burn in)
+      vgLay *= 1. - smoothstep(.8, 1.5, vgH);
+    #endif
     #ifdef USE_EMISSIVEMAP
       vec3 vgE = texture2D(emissiveMap, vEmissiveMapUv).rgb; vgLay *= 1. - smoothstep(.03, .2, max(vgE.r, max(vgE.g, vgE.b)));
     #endif
@@ -111,7 +123,10 @@ float vgGround(vec2 g){
     #ifdef VG_ICE
       vgPale = max(vgPale, vgIce);
     #endif
+    // (but a torch's black iron is left black: it stands a hand from its own fire, and wants no help taking the light)
+    #ifndef VG_FIRE
     diffuseColor.rgb *= mix(1.7, 1., vgPale);
+    #endif
   #endif
   }`,
   fsSurface: 'roughnessFactor = mix(mix(roughnessFactor, .8, vgRime*.6), .86, vgLay); metalnessFactor *= (1. - vgLay)*(1. - .45*(1. - vgRoof))*(1. - .5*vgRime);',
@@ -211,6 +226,26 @@ const bannerPatch: Patch = {
     transformed.x += vgK*sin(position.y*4.3 - uTime*1.7 + vgPh)*.01; }`,
 };
 /** The models that have ice in them. */
+/**
+ * What was painted to glow in colours of its own glows as the moon does instead: one cold light, by how bright the
+ * paint was. (The nave's windows were made teal and violet. There is no violet in this place.)
+ */
+const moonGlow: Patch = { key: 'vgmoon', fsEmissive: 'totalEmissiveRadiance = vec3(dot(totalEmissiveRadiance, vec3(.3, .55, .15)))*vec3(.5, .72, 1.);' };
+const MOONLIT = ['nave_window'];
+/**
+ * A torch is the nearest thing to its own fire. By the square of the distance its can takes a hundred times the light
+ * the floor does, and comes out a bright cut-out pasted on the picture. But a flame is not a point: nothing is lit by
+ * it as if it were nearer than the flame is wide. So what a torch's own stuff is given by the lamps is bent over
+ * toward a ceiling, no brighter than the pool the fire makes on the ground.
+ */
+const ownFire: Patch = {
+  key: 'ownfire',
+  // (and the place's own shading is told what it is: vigilWorld keeps snow and rime off what the fire keeps warm)
+  fsPars: '\n#define VG_FIRE\n',
+  fsLight: /* glsl */ `{ float ofD = dot(reflectedLight.directDiffuse, vec3(.3, .5, .2)), ofS = dot(reflectedLight.directSpecular, vec3(.3, .5, .2));
+    reflectedLight.directDiffuse /= 1. + ofD*4.; reflectedLight.directSpecular /= 1. + ofS*5.; }`,
+};
+const OWNFIRE = ['torch_post', 'torch_stand'];
 const ICY = ['ice_spikes', 'ice_spire', 'frozen_fall', 'ice_block_a', 'ice_shards'];
 
 /**
@@ -220,7 +255,7 @@ const ICY = ['ice_spikes', 'ice_spire', 'frozen_fall', 'ice_block_a', 'ice_shard
  * (by `FOG_THIN` to the metre), so the sky is seen through it and the horizon is not; `AIR` is how many times over it shows the moon it holds; and
  * `LOW` is how much snow the wind carries along the ground, to a metre.
  */
-const EXPO = 1.3, FOG = 0.0105, FOG_IN = 0.0132, FOG_TOP = 5, FOG_THIN = 0.045, AIR = 1.42, LOW = 0.12;
+const EXPO = 1.3, FOG = 0.0105, FOG_IN = 0.0132, FOG_TOP = 5, FOG_THIN = 0.045, AIR = 1.42, LOW = 0.12, POOL = 0.04;
 let indoors = 0;
 const _fr = new Frustum(), _pm = new Matrix4();
 /** Every frame while the Vigil is played. */
@@ -240,6 +275,7 @@ export function updateVigil(dt: number, hero: Hero): void {
     v.me.matrix.premultiply(_pm.makeTranslation(v.px! + wan * 0.5, v.py! + bob, v.pz! + wan)); v.me.matrixWorld.copy(v.me.matrix);
   }
   Pack.update(dt, hero);
+  updateHeld(t);
   // the eye opens as it goes in out of the moonlight, and the air indoors holds what light comes through the windows
   const inn = hero.z < FACE.z1 - 2 ? 1 : hero.z < FACE.z1 + 10 ? (FACE.z1 + 10 - hero.z) / 12 : 0;
   indoors = damp(indoors, inn, 1.6, dt);
@@ -251,10 +287,18 @@ export function updateVigil(dt: number, hero: Hero): void {
   // (a shaft's edge is soft in the open air; under the roof the shafts are narrow, and are left as they fall)
   VOLU.uShadowSoft.value = 1.3 * out;
   VOLU.uLow.value.x = LOW * out * (0.5 + 0.9 * gust); VOLU.uLowW.value.z += dt * (2.6 + 3.4 * gust);
+  // (and on the water under the roof a mist lies, which hardly moves)
+  VOLU.uPool.value.set(POOL * indoors, 1 / 0.75, VOLU.uPool.value.z + dt * 0.012);
   FX.moteU.uAmb.value.setRGB(0.02 + 0.04 * indoors, 0.03 + 0.03 * indoors, 0.05);
   // the blade's own pool of light: on moonlit snow the whole of it is a lamp held to the ground, and it puts out the
   // hero's shadow where the shadow starts, at her feet. Indoors, in the dark, more of it is wanted
   BLADE.pool = 0.34 + 0.4 * indoors;
+  // The temple's floors are mirrors, and one of them at a time is drawn its picture: the one the eye is over. Over the
+  // steps between them it is the one the eye looks toward (the other is behind it), so the picture changes hands while
+  // the floor that loses it is out of sight.
+  const stepsEnd = DESCENT.z - DESCENT.n * DESCENT.run - 2;
+  if (!LITE && Q.level >= 1 && indoors > 0.02) Mirror.ask(CAM.pos.z > DESCENT.z || (CAM.pos.z > stepsEnd && CAM.fwd.z > 0) ? FLOOR : HALL.y);
+  if (hero.z < FACE.z1 && (hero.z > DESCENT.z || hero.z < stepsEnd) && hero.y - (floorY(hero.x, hero.z) ?? -1e3) < 0.12) Mirror.wade(hero.x, hero.z, 0.6 + 0.4 * Math.min(1, Math.hypot(hero.vx, hero.vz) / 5));
   // The fires throw no shadows of their own. The dark the hero keeps on a floor (engine/contact.ts) leans away from
   // where most of the light about her comes from: the fires near her, and out of doors the moon.
   let lx = 0, ly = 0, lz = 0;
@@ -317,7 +361,7 @@ export function* buildVigil(): Generator<{ p: number }, LevelResult> {
   ROOF.uRoofA.value.set(NAVE.x0 - 1, GATE.z0 - 1, NAVE.x1 + 1, FACE.z1 - 0.4); ROOF.uRoofB.value.set(HALL.x, HALL.z, HALL.r + 1, 1);
   // under the roof: more of the sky's light than a shut room has (the vault is broken, the hall's crown is open), and
   // the moon in the still air there, where it comes in, shows as shafts
-  ROOF.uRoofAmb.value.setRGB(0.68, 0.7, 0.8); VOLU.uShaft.value.set(6.5, FLOOR + 21);
+  ROOF.uRoofAmb.value.setRGB(0.68, 0.7, 0.8); VOLU.uShaft.value.set(6.5, FLOOR + 21); VOLU.uShaftB.value.set(HALL.y + HALL.spring, HALL.rise, HALL.r, 1.7);
   uDepth.value.set((camera.far + camera.near) / (camera.far - camera.near), (2 * camera.far * camera.near) / (camera.far - camera.near));
   World.set(vigilWorld);
   yield { p: 0.05 };
@@ -336,15 +380,17 @@ export function* buildVigil(): Generator<{ p: number }, LevelResult> {
   // ---- what glows here glows less than it was painted to (it is a dark place), and ice is made ice
   for (const id in GLOW) for (const p of ASSETS[id]?.parts ?? []) { const m = p.mat as MeshStandardMaterial; m.userData.glow0 ??= m.emissiveIntensity; m.emissiveIntensity = (m.userData.glow0 as number) * GLOW[id]; }
   for (const id of ICY) for (const p of ASSETS[id]?.parts ?? []) if (!(p.mat.userData.patches as Patch[]).includes(icePatch)) patch(p.mat, icePatch);
+  for (const id of MOONLIT) for (const p of ASSETS[id]?.parts ?? []) if (!(p.mat.userData.patches as Patch[]).includes(moonGlow)) patch(p.mat, moonGlow);
+  for (const id of OWNFIRE) for (const p of ASSETS[id]?.parts ?? []) if (!(p.mat.userData.patches as Patch[]).includes(ownFire)) patch(p.mat, ownFire);
   for (const p of ASSETS.banner_pole?.parts ?? []) if (!(p.mat.userData.patches as Patch[]).includes(bannerPatch)) patch(p.mat, bannerPatch);
   const props = placeProps(nav);
   yield { p: 0.88 };
   // ---- the snow, now that everything stands on it: gathered against what stands, melted round what burns
-  const bake = Pack.bake(nav, FIRES.map((f) => [f[0], f[2], f[4] ? 3.6 : 2.1] as const));
+  const bake = Pack.bake(nav, FIRES.map((f) => [f[0], f[2], f[4] === 1 ? 3.6 : 1.6] as const));
   let lay = bake.next();
   while (!lay.done) { yield { p: 0.88 + 0.1 * lay.value }; lay = bake.next(); }
 
-  Fire.init(FIRES); Air.init();
+  Fire.init(FIRES); Air.init(); Still.init();
 
   Land.cover(-176, BOUNDS.z0, 352, () => 'crystal');
   // (what a blow throws up off this ground is snow, where snow lies)

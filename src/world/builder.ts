@@ -47,7 +47,9 @@ interface Habit {
 }
 const HABITS: Record<string, Habit> = {
   lantern_post: { gain: 1.25, moths: true, flick: 0.1 },
-  brazier: { gain: 1.3, flick: 0.4, emit: ['ember', 11, 0.24], haze: 0.6, stain: 1, at: 1.04, pow: 0.16 }, great_brazier: { gain: 1.2, flick: 0.4, emit: ['ember', 26, 1.9], haze: 1.5, stain: 1, at: 1.03, pow: 0.3 }, cooking_fire: { gain: 1.2, flick: 0.4, emit: ['ember', 7, 0.2], haze: 0.5, stain: 1 },
+  // (a torch's light is its flame's, which stands over the can: hung in the coals it would be a hand from the can's own
+  // rim, and by the square of the distance the torch would be a hundred times as bright as the floor it lights)
+  torch_post: { gain: 1.3, flick: 0.4, emit: ['ember', 8, 0.2], haze: 0.5, stain: 1, at: 1.2, pow: 0.16 }, torch_stand: { gain: 1.2, flick: 0.4, emit: ['ember', 5, 0.13], haze: 0.35, stain: 1, at: 1.3, pow: 0.11 }, great_brazier: { gain: 1.2, flick: 0.4, emit: ['ember', 26, 1.9], haze: 1.5, stain: 1, at: 1.03, pow: 0.3 }, cooking_fire: { gain: 1.2, flick: 0.4, emit: ['ember', 7, 0.2], haze: 0.5, stain: 1 },
   forge: { gain: 1.4, flick: 0.35, emit: ['ember', 10, 0.3], haze: 1, stain: 1 }, candles: { flick: 0.3, gain: 0.5, at: 0.9 }, shrine: { flick: 0.3, gain: 0.8 }, memorial_wall: { flick: 0.3, gain: 0.7, stain: 1, at: 0.2, fwd: true },
   tomb: { flick: 0.4 }, cryopod_row: { flick: 0.5, at: 0.45, fwd: true }, barnacle_hut: { at: 0.45, fwd: true }, workbench: { gain: 0.5, at: 0.95 }, planter: { gain: 0.5, at: 0.9, stain: 0 }, table_set: { flick: 0.25, gain: 0.7 }, tarp_shelter: { flick: 0.2, gain: 0.7 }, tent: { flick: 0.2, gain: 0.8 },
   fungus_cluster: { emit: ['mote', 2.2, 1.1], stain: 0, reach: 1.6 }, fungus_shelf: { emit: ['mote', 1.5, 0.8], stain: 0, reach: 1.4 }, fungus_small: { emit: ['mote', 0.8, 0.5], stain: 0, reach: 1.5 },

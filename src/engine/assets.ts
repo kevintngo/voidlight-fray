@@ -177,7 +177,8 @@ export function instance(id: string, x: number, y: number, z: number, rot = 0, s
     return g;
   }
   const g = new Group(); g.matrixAutoUpdate = false;
-  const hi = a.parts.map((p) => { const m = make(p); m.castShadow = false; g.add(m); return m; });
+  // (`hi`: a mirror floor shows the plain copy in its place, however near: engine/mirror.ts)
+  const hi = a.parts.map((p) => { const m = make(p); m.castShadow = false; m.userData.hi = true; g.add(m); return m; });
   const lo = a.far.map((p) => { const m = make(p); m.layers.set(SHADOW_LAYER); m.layers.enable(RAIN_LAYER); g.add(m); return m; });
   const sz3 = a.info.size;
   LODS.push({ hi, lo, x, y: y + sz3[1] * sy * 0.5, z, r: 0.5 * Math.hypot(sz3[0] * sx, sz3[1] * sy, sz3[2] * sz), far: false, near: false });

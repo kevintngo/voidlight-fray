@@ -207,6 +207,13 @@ export const VOLU: U = Object.assign({
    * that has died away (the roof's own height: over it the air is the night's again).
    */
   uShaft: { value: new Vector2(0, 0) }, uRoofA: ROOF.uRoofA, uRoofB: ROOF.uRoofB,
+  /** the round hall's roof is a dome, and higher than the other: where it springs from (y), how far it rises, the hall's radius (0: it has none), and how many times over the key lights the air under it */
+  uShaftB: { value: new Vector4(0, 0, 0, 0) },
+  /**
+   * Mist lying on a floor under a roof, where there is standing water: still, thin and in rags. x: how much of it to a
+   * metre (0: none); y: one over the height it lies to (m); z: how far it has crept (it hardly moves).
+   */
+  uPool: { value: new Vector3(0, 1, 0) },
   uVolN: { value: 20 }, tNoise: uNoise,
   uKeyDir: STORM.uKeyDir, uKeyCol: STORM.uKeyCol, uFogCol: STORM.uFogCol, uFlash: STORM.uFlash, uFlashDir: STORM.uFlashDir, uDrift: STORM.uDrift, uRain: STORM.uRain,
 }, CAMU);
@@ -214,7 +221,7 @@ export const VOL_FS = /* glsl */ `${GLSL_CAM}
 uniform vec3 uMistCol, uKeyDir, uKeyCol, uFogCol, uFlashDir; uniform float uDensity, uMist, uFog, uFogY, uFogH, uAir, uShadowOn, uShadowSoft, uRain; uniform vec4 uFlash; uniform vec2 uDrift; uniform int uVolN;
 uniform vec4 uLow, uLowW, uLowRect; uniform sampler2D tLowH;
 uniform vec4 uPL[${POOL_N}]; uniform vec3 uPLc[${POOL_N}];
-uniform float uGround; uniform sampler2D tFieldA, tFieldB; uniform vec4 uFieldRect; uniform vec3 uMistB[4]; uniform vec2 uShaft;
+uniform float uGround; uniform sampler2D tFieldA, tFieldB; uniform vec4 uFieldRect; uniform vec3 uMistB[4]; uniform vec2 uShaft; uniform vec4 uShaftB; uniform vec3 uPool;
 ${GLSL_ROOF}
 uniform highp sampler2DShadow tShadow; uniform mat4 uShadowMat;
 ${GLSL_NOISE_TEX}
@@ -244,6 +251,10 @@ void main(){
       if (dy < 7.){ vec2 lw = vec2(dot(p.xz, uLowW.xy) - uLowW.z, dot(p.xz, vec2(-uLowW.y, uLowW.x)));
         float n = fn(lw*vec2(.05, .3))*.62 + fn(lw*vec2(.16, .85) + vec2(uLowW.z*.35, p.y*.7))*.38, lift = .55 + 1.1*fn(lw*vec2(.03, .11) + 7.3);
         dens += uLow.x*smoothstep(.34, .72, n)*exp(-max(dy, 0.)*uLow.y/lift)*smoothstep(uLow.z, uLow.z*.55, t)*(1. - roofed(p)); } }
+    if (uPool.x > 0. && t < 120.){ float rf = roofed(p);
+      if (rf > 0.){ float dy = p.y - texture2D(tLowH, (p.xz - uLowRect.xy)*uLowRect.zw).r;
+        if (dy < 6.){ vec2 q = p.xz*.09 + vec2(uPool.z, -uPool.z*.6);
+          dens += uPool.x*smoothstep(.28, .74, fn(q)*.62 + fn(q*2.6 + vec2(-uPool.z*1.7, p.y*.6))*.38)*exp(-max(dy, 0.)*uPool.y)*rf; } } }
     if (uGround > .5){ vec2 fu = (p.xz - uFieldRect.xy)*uFieldRect.z;
       if (fu.x > 0. && fu.x < 1. && fu.y > 0. && fu.y < 1. && p.y > -9. && p.y < 14.){ vec4 A = texture2D(tFieldA, fu), F = texture2D(tFieldB, fu);
         // mist lies thickest in the hollows and on standing water, takes its colour from what it lies on, and where the
@@ -259,7 +270,9 @@ void main(){
       vec4 sc = uShadowMat*vec4(ps, 1.); vec3 s3 = sc.xyz/sc.w;
       if (s3.x > 0. && s3.x < 1. && s3.y > 0. && s3.y < 1. && s3.z < 1.) sh = texture(tShadow, vec3(s3.xy, s3.z - .0015)); }
     float a = 1. - exp(-dens*dt);
-    if (uShaft.x > 0. && sh > 0. && p.y < uShaft.y) sh *= 1. + uShaft.x*roofed(p)*smoothstep(uShaft.y, uShaft.y - 6., p.y);
+    if (uShaft.x > 0. && sh > 0.){ float top = uShaft.y, much = uShaft.x;
+      if (uShaftB.z > 0.){ float rr = distance(p.xz, uRoofB.xy)/uShaftB.z; if (rr < 1.){ top = uShaftB.x + uShaftB.y*sqrt(1. - rr*rr); much = uShaftB.w; } }
+      if (p.y < top) sh *= 1. + much*roofed(p)*smoothstep(top, top - 6., p.y); }
     S += T*(((uFogCol + uKeyCol*phK*sh)*uAir + uFlash.rgb*phF*.45)*a + own*dt); T *= 1. - a;
   }
   // and past where the walk ends, the rest is one even haze

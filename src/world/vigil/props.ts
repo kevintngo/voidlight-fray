@@ -1,8 +1,8 @@
 // What stands in the Vigil: every piece of it a model made for it. The road's waymark swords and guard rails; the two
 // terraces' wreckage, ice and graves round an open middle; the stair's kneeling knights, the forecourt's colossi and
 // fires; the temple's face; the nave's columns, windows, alcoves and tombs; the gate; the hall's piers and bays round
-// a floor left clear, and the engine at its head. And what is not on the mountain at all: the wrecks in the valley,
-// the islands, standing stones and the sword-shaped ark adrift in the sky.
+// a floor left clear, a knight of stone kneeling at its head, and over it what the breach broke out, hanging. And what
+// is not on the mountain at all: the wrecks in the valley, the islands, standing stones and the ark adrift in the sky.
 import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
 import { clamp, vnoise } from '../../core/math';
 import { ASSETS } from '../../engine/assets';
@@ -10,16 +10,18 @@ import { Lights } from '../../engine/lights';
 import { B } from '../builder';
 import type { NavField } from '../nav';
 import { COURT, FLOOR, HALL, ROUTE, TERRACE, groundY, iced, inside, padDist } from './plan';
-import { PIER } from './shell';
+import { PIER, hold } from './shell';
 
 const D = Math.PI / 180;
 interface Opt { clean: boolean; walk?: boolean; sy?: number; lit?: number; tilt?: readonly [number, number] }
 /** How much brighter than painted the fires burn: they are most of the light there is in the temple's shadow and under its roof. */
 const FIRE: Record<string, number> = {
-  brazier: 2.2, great_brazier: 3, nave_column: 2.4, sanctum_pillar_drum: 2.6, star_chandelier: 2.6, knight_alcove: 2, wayside_shrine: 2, road_arch: 2, waymark_sword: 1.6, reliquary_engine_core: 2,
+  torch_post: 2.2, torch_stand: 1, great_brazier: 3, nave_column: 2.4, sanctum_pillar_drum: 1.5, star_chandelier: 2.6, knight_alcove: 2, wayside_shrine: 2, road_arch: 2, waymark_sword: 1.6,
+  // (the galleries round the hall are rooms long shut: an ember of light in their glass, and no more)
+  sanctum_bay_gallery: 0.2,
   // (the door's two window slits are windows, as the gable's are, and not lamps)
   vigil_portal: 0.6,
-  ice_spikes: 0, ice_spire: 0, ice_block_a: 0, frozen_fall: 0, star_obelisk: 0.14, frost_tree_a: 0.08, lectern: 0.4, chart_table: 0.4, astrolabe: 0.5, nave_window: 0.5, reliquary: 0.5,
+  ice_spikes: 0, ice_spire: 0, ice_block_a: 0, frozen_fall: 0, star_obelisk: 0.14, frost_tree_a: 0.08, astrolabe: 0.5, nave_window: 0,
 };
 /**
  * How much of its painted glow each thing keeps (vigil.ts turns the paint down; the lights above follow). The cold
@@ -27,21 +29,21 @@ const FIRE: Record<string, number> = {
  * and by fire.
  */
 export const GLOW: Record<string, number> = {
-  ice_spikes: 0.05, ice_spire: 0.05, ice_block_a: 0.05, frozen_fall: 0.06, ice_shards: 0.05, star_obelisk: 0.2, frost_tree_a: 0.1, lectern: 0.45, chart_table: 0.45,
-  waymark_sword: 0.55, road_arch: 0.6, wayside_shrine: 0.6, nave_column: 0.8, sanctum_pillar_drum: 0.8, star_chandelier: 0.8, knight_alcove: 0.8,
-  nave_window: 0.55, reliquary: 0.55, ring_gate: 0.35, sky_monolith: 0.3, vigil_portal: 0.6,
+  ice_spikes: 0.05, ice_spire: 0.05, ice_block_a: 0.05, frozen_fall: 0.06, ice_shards: 0.05, star_obelisk: 0.2, frost_tree_a: 0.1,
+  waymark_sword: 0.55, road_arch: 0.6, wayside_shrine: 0.6, nave_column: 0.8, sanctum_pillar_drum: 0.6, star_chandelier: 0.8, knight_alcove: 0.8,
+  nave_window: 0.5, sanctum_bay_gallery: 0.16, ring_gate: 0.35, sky_monolith: 0.3, vigil_portal: 0.6,
 };
 /** Every model the Vigil is built from (level.ts hands this to whoever fetches them). */
 export const VIGIL_MODELS = (
-  'vigil_portal vigil_door vigil_colossus vigil_kneeler vigil_wall vigil_buttress vigil_spire road_arch banner_pole brazier balustrade balustrade_pier '
+  'vigil_portal vigil_door vigil_colossus vigil_kneeler vigil_wall vigil_buttress vigil_spire road_arch banner_pole torch_post torch_stand balustrade balustrade_pier '
   + 'star_obelisk wayside_shrine sword_grave frozen_knight chain_run frost_rock_a frost_rock_b frost_rock_c frost_cliff ice_spikes ice_spire '
-  + 'frozen_fall nave_column knight_alcove votive_altar reliquary tomb_effigy nave_window lectern sanctum_gate reliquary_engine_dais reliquary_engine_core great_brazier '
+  + 'frozen_fall nave_column knight_alcove tomb_effigy nave_window sanctum_gate great_brazier '
   + 'sanctum_pillar_foot sanctum_pillar_drum sanctum_pillar_niche sanctum_pillar_crown sanctum_bay_door sanctum_bay_gallery sanctum_portal starship_wreck fallen_titan ring_gate watchtower sky_island_a sky_island_b sky_monolith waymark_sword votive_cairn hull_bow hull_rib '
-  + 'chart_table star_chandelier astrolabe sky_ark blade_rack frost_tree_a frost_tree_b dead_tree '
+  + 'star_chandelier astrolabe sky_ark frost_tree_a frost_tree_b dead_tree '
   + 'frost_rock_d frost_rock_e snow_boulder scree_stones snow_pine_a snow_pine_b fallen_log frost_shrub snow_tussock ice_block_a ice_shards sword_grave_b spear_stand shield_cairn fallen_colossus'
 ).split(' ');
 
-/** Every fire bowl: where its foot stands (x, y, z), its size, and whether it is one of the great ones (1). */
+/** Every fire: where its foot stands (x, y, z), its size, and which kind it is (fire.ts: 0 a torch indoors, 1 a great bowl, 2 a torch out of doors). */
 export const FIRES: Array<[number, number, number, number, number]> = [];
 
 /**
@@ -73,6 +75,24 @@ function far(id: string, x: number, y: number, z: number, yaw = 0, s = 1, pitch 
   }
 }
 
+/**
+ * A model hanging in the air indoors, where the breach left it: placed anyhow, its plain copy (none of them hangs
+ * within reach), throwing its shadow, and never quite still (shell.ts: hold). (x, y, z) is where its own foot is.
+ */
+function held(id: string, x: number, y: number, z: number, yaw: number, pitch: number, roll: number, s: number, loose: number): void {
+  const a = ASSETS[id], sz = a.info.size;
+  _q.setFromAxisAngle(_p.set(0, 1, 0), yaw).multiply(new Quaternion().setFromAxisAngle(_p.set(1, 0, 0), pitch)).multiply(new Quaternion().setFromAxisAngle(_p.set(0, 0, 1), roll));
+  _m.compose(_p.set(x, y, z), _q, _s.set(s, s, s));
+  // (what it sways about: its own middle)
+  _e.set(0, sz[1] * 0.5 * s, 0).applyQuaternion(_q).add(_p.set(x, y, z));
+  let k = 0;
+  for (const p of a.far ?? a.parts) {
+    const me = new Mesh(p.geo, p.mat);
+    me.matrixAutoUpdate = false; me.matrix.multiplyMatrices(_m, p.at); me.matrixWorld.copy(me.matrix); me.castShadow = me.receiveShadow = true;
+    B.group.add(me); hold(me, _e.x, _e.y, _e.z, loose, x * 0.37 + z * 0.11 + y); k++;
+  }
+}
+
 /** The wrecked hull on the upper terrace, along its own length (z): its bow, then its ribs, each smaller than the last. [model, x, z, turn, size, sunk] */
 const HULL: ReadonlyArray<readonly [string, number, number, number, number, number]> = [
   ['hull_bow', 0, 11, 0, 1, -0.6], ['hull_rib', 0, -4.5, 0, 1.04, -0.5], ['hull_rib', 0.3, -11, 4, 0.95, -0.7], ['hull_rib', -0.2, -17, -5, 0.86, -0.6], ['hull_rib', 0.2, -22.5, 3, 0.77, -0.8],
@@ -89,19 +109,31 @@ const PILLAR_SHAFT: ReadonlyArray<readonly [string, number, number, number, numb
   ['sanctum_pillar_drum', 7.9, -0.26, -0.58, -35], ['sanctum_pillar_niche', 17.8, -0.02, 0.06, 0], ['sanctum_pillar_crown', 26, -0.3, 0.58, 0],
 ];
 
+/**
+ * The great pieces hanging in the hall: [model, x, y, z from the hall's middle and floor (where the piece's own foot
+ * is), turned (degrees), tipped forward and to the side (rad), how loose it hangs]. shell.ts keeps its own broken
+ * stones out of them (it has their places as balls: GREAT).
+ */
+const HUNG: ReadonlyArray<readonly [string, number, number, number, number, number, number, number]> = [
+  ['sanctum_pillar_niche', -9.6, 23.5, -25.5, 36, 0.2, -0.16, 0.5],
+  ['sanctum_pillar_crown', -6.5, 27, -13, 62, 0.34, 0.2, 0.7],
+  ['sanctum_bay_gallery', -18.5, 12, -18.5, 250, -0.3, 0.38, 0.8],
+];
+
 export function placeProps(nav: NavField): number {
   let n = 0;
   VISTA.length = 0; FIRES.length = 0;
-  const fire = (id: string, x: number, y: number, z: number, s: number): void => { if (id === 'brazier' || id === 'great_brazier') FIRES.push([x, y, z, s, id === 'great_brazier' ? 1 : 0]); };
+  const KIND: Record<string, number> = { torch_stand: 0, great_brazier: 1, torch_post: 2 };
+  const fire = (id: string, x: number, y: number, z: number, s: number): void => { if (id in KIND) FIRES.push([x, y, z, s, KIND[id]]); };
   const C = { clean: true } as const;
   /** what stands where already (x, z, how far it reaches): nothing is strewn into it */
   const taken: Array<[number, number, number, string]> = [];
   /** on the ground out of doors: bedded at the lowest of the ground under it, so no foot of it hangs in the air on a slope */
-  // (a fire bowl out on the snow is turned down: snow gives back nearly all of what falls on it)
+  // (a torch out on the snow is turned down: snow gives back nearly all of what falls on it)
   const g = (id: string, x: number, z: number, rot = 0, s = 1, dy = 0, o: Opt = C): void => {
     const sz = ASSETS[id].info.size, r = Math.min(2.5, 0.3 * Math.max(sz[0], sz[2]) * s);
     const y = Math.min(groundY(x, z), groundY(x + r, z), groundY(x - r, z), groundY(x, z + r), groundY(x, z - r));
-    B.put(id, x, y + dy, z, rot * D, s, { lit: id === 'brazier' ? 0.6 : FIRE[id] ?? 1, ...o }); n++; fire(id, x, y + dy, z, s);
+    B.put(id, x, y + dy, z, rot * D, s, { lit: id === 'torch_post' ? 0.6 : FIRE[id] ?? 1, ...o }); n++; fire(id, x, y + dy, z, s);
     taken.push([x, z, 0.42 * Math.max(sz[0], sz[2]) * s * (o.walk ? 0.5 : 1), id]);
   };
   /** at a height of its own */
@@ -135,10 +167,10 @@ export function placeProps(nav: NavField): number {
   // ---- the foot of the road (it is behind whoever comes in: they begin where it opens on the first terrace): two swords
   // for a gate (the only two), and what the last ones up the road left
   g('waymark_sword', 2.6, 58.5, 20); g('waymark_sword', 15.4, 58.5, -25); g('frozen_knight', 11.2, 63, 200); g('votive_cairn', 5.6, 62.6);
-  g('wayside_shrine', -0.8, 54, 90); g('brazier', 7.8, 61); g('spear_stand', -6.6, 41, 70); g('banner_pole', 14.6, 54.5, -40);
+  g('wayside_shrine', -0.8, 54, 90); g('torch_post', 7.8, 61); g('spear_stand', -6.6, 41, 70); g('banner_pole', 14.6, 54.5, -40);
   // ---- the lower terrace: an open yard, with what the last ones to hold it left round its rim
   const t0 = TERRACE[0];
-  g('brazier', -10.6, 32.5); g('brazier', 0.6, 31.8); g('banner_pole', -13.5, 30, 20); g('banner_pole', 4.4, 29, -20);
+  g('torch_post', -10.6, 32.5); g('torch_post', 0.6, 31.8); g('banner_pole', -13.5, 30, 20); g('banner_pole', 4.4, 29, -20);
   g('star_obelisk', t0.x - 16.5, t0.z + 9, 60); g('frost_tree_a', t0.x - 18, t0.z - 6, 100); g('frost_cliff', t0.x - 27, t0.z + 1, 90);
   // (the fallen knight sits slumped, its back leaning on nothing of its own: it is set where the bank comes up behind
   // it and turned to lie back against that, its plinth bedded in the terrace's edge)
@@ -148,7 +180,7 @@ export function placeProps(nav: NavField): number {
   // road climbs, so it stands here, on the terrace's own level ground, both its piers on it
   g('road_arch', -3.2, 0, Math.atan2(2, -8) / D, 1.1, -0.15);
   // (no fire stands on the climbing road: a bowl is level, and the road is not. One where it comes out on the upper terrace, clear of the ice that stands there)
-  g('brazier', 14.5, -30.5);
+  g('torch_post', 14.5, -30.5);
   // ---- the upper terrace: the glacier's tongue across it, an old hull's ribs on its uphill side, ice standing out of the ice
   const t1 = TERRACE[1];
   // (the old hull was one model forty-four metres long, and at arm's length next to nothing: it is its bow and four of
@@ -159,11 +191,11 @@ export function placeProps(nav: NavField): number {
   g('ice_spire', t1.x + 15.5, t1.z + 4.5, 40); g('ice_spire', t1.x - 9.5, t1.z + 15.6, 200, 0.8); g('ice_spikes', t1.x + 9, t1.z + 1.5, 0); g('ice_spikes', t1.x - 3.5, t1.z + 9, 90, 0.8);
   g('ice_spikes', t1.x + 19.5, t1.z - 3.5, 200, 1.2); g('frozen_fall', t1.x + 27.5, t1.z + 0.5, 90, 1, -11); g('astrolabe', t1.x + 13, t1.z + 17, -30); g('star_obelisk', t1.x + 17.5, t1.z - 13.5, -60);
   g('frozen_knight', t1.x + 6.5, t1.z + 12.5, 150); g('shield_cairn', t1.x - 9, t1.z - 12, 40); g('spear_stand', t1.x + 12.5, t1.z - 17, -30); g('votive_cairn', t1.x - 6, t1.z + 19.5);
-  g('brazier', 10.4, -60.5); g('brazier', -10.2, -60.8);
+  g('torch_post', 10.4, -60.5); g('torch_post', -10.2, -60.8);
   // ---- the great stair and the forecourt
   g('vigil_kneeler', -14.8, -64.5, 25); g('vigil_kneeler', 14.8, -64.5, -25);
   for (const s of [-1, 1]) {
-    at('brazier', s * PIER.x, PIER.y, PIER.z);
+    at('torch_post', s * PIER.x, PIER.y, PIER.z);
     at('vigil_colossus', s * 16.5, FLOOR, -94, s * -8); at('great_brazier', s * 10.5, FLOOR, -104.5); at('banner_pole', s * 21.5, FLOOR, -99, s * 90); at('banner_pole', s * 21.5, FLOOR, -109.5, s * 90);
     at('balustrade_pier', s * 10.6, FLOOR, -88.6); at('balustrade_pier', s * (COURT.x1 - 0.4), FLOOR, -88.6);
     // a flying arch along each side of the court: the east one frames the valley
@@ -176,54 +208,58 @@ export function placeProps(nav: NavField): number {
   // over the gable, on the nave's own roof, the great spire: the temple's height, and what is seen of it from the road's first step
   at('vigil_spire', 0, FLOOR + 28.3, -123.6, 0, 0.85);
 
-  // ---- the nave
+  // ---- the nave. Its floor stands a finger deep in still water, and what stands in it is doubled: so there is little.
+  // The columns, the knights in their alcoves, the tombs; fire at the far end only, by the gate, so that the near end
+  // is the moon's, which comes in by the lancets and by the hole in the vault
   for (const s of [-1, 1]) {
     for (let k = 0; k < 5; k++) at('nave_column', s * 7.4, FLOOR, -123 - k * 10, s > 0 ? 180 : 0, 0.52, { clean: true, sy: 0.9 });
     for (const z of [-128, -148]) { at('nave_window', s * 12.25, FLOOR + 2.6, z, s * -90, 1); at('tomb_effigy', s * 10.3, FLOOR, z, 0); }
-    for (const z of [-138, -158]) { at('knight_alcove', s * 11.25, FLOOR, z, s * -90); at('blade_rack', s * 11, FLOOR, z + 4.6, s * -90, 0.9); at('votive_altar', s * 10.8, FLOOR, z - 4.7, s * -90, 0.85); }
-    // a fire between each pair of columns and the next, all the way to the gate, and each a small one: pools of it
-    // down the nave with the dark between, and the moon's own light left to be the brightest thing in the place
-    for (const z of [-128, -138, -148, -158]) at('brazier', s * 3.4, FLOOR, z, 0, 1, { clean: true, lit: 1 });
+    for (const z of [-138, -158]) at('knight_alcove', s * 11.25, FLOOR, z, s * -90);
+    for (const z of [-148, -158]) at('torch_stand', s * 3.4, FLOOR, z, 0, 1, { clean: true, lit: 1 });
   }
-  at('chart_table', 0, FLOOR, -143.2, 20); at('star_chandelier', 0, FLOOR + 11.4, -133, 0, 1); at('star_chandelier', 0, FLOOR + 11.4, -153, 30, 1);
-  // the chandeliers burn: what hangs under a vault is what shows the vault, and the columns' heads, and the floor under it
-  for (const z of [-133, -153]) Lights.add(0, FLOOR + 10.4, z, 1, 0.62, 0.3, 26, 24, 0.12).glow = 2;
-  at('lectern', 5.3, FLOOR, -164.8, 160); at('astrolabe', -5.4, FLOOR, -164.6, 30, 0.85); at('reliquary', 9.4, FLOOR, -123.6, -140); at('reliquary', -9.4, FLOOR, -123.6, 140);
+  at('star_chandelier', 0, FLOOR + 11.4, -133, 0, 1); at('star_chandelier', 0, FLOOR + 11.4, -153, 30, 1);
+  // the chandeliers burn low: what hangs under a vault is what shows the vault, and the columns' heads, and itself in the water
+  Lights.add(0, FLOOR + 10.4, -133, 1, 0.62, 0.3, 9, 22, 0.12).glow = 2; Lights.add(0, FLOOR + 10.4, -153, 1, 0.62, 0.3, 20, 24, 0.12).glow = 2;
   // the gate is a ring, and the way goes through it: it stands deep enough in the floor that the floor is as wide as the
   // passage where it crosses the ring's lower arc (its inner round is 4.45 m in radius, 2.7 m above its own foot)
   at('sanctum_gate', 0, FLOOR - 5.1, -168.9, 0, 1.25);
 
-  // ---- the hall: piers and bays round the wall, the floor left clear, the engine at the north
+  // ---- the hall: piers and bays round the wall, the floor left clear and under water, the knight at the north
   const hy = HALL.y, hx = HALL.x, hz = HALL.z;
   // What one model holds of detail is thin when it is spread over thirty metres, and thinnest where the eye is nearest
   // it. So the great things of the hall are built in storeys, each a model of its own made in finer detail: a pillar's
-  // foot under the three storeys of its shaft, a bay's door under its gallery, the engine's stepped dais under the machine.
+  // foot under the three storeys of its shaft, a bay's door under its gallery.
+  // The breach (shell.ts) took the upper storeys of the pillar that stood in it, and the gallery behind: the pillar is
+  // a stump with its bowl of embers, and what it lost hangs over the floor.
+  const BROKEN = 4;
   for (let k = 0; k < 8; k++) {
     const deg = 22.5 + k * 45, a = deg * D, px = hx + Math.sin(a) * 31.5, pz = hz + Math.cos(a) * 31.5, rot = deg + 180;
     const c = Math.cos(rot * D), s = Math.sin(rot * D);
     at('sanctum_pillar_foot', px + s * PILLAR_FOOT_Z, hy, pz + c * PILLAR_FOOT_Z, rot, 1);
     for (const [id, y, ax, az, turn] of PILLAR_SHAFT) {
+      if (k === BROKEN && id !== 'sanctum_pillar_drum') continue;
       const cm = Math.cos((rot + turn) * D), sm = Math.sin((rot + turn) * D);
       at(id, px + s * PILLAR_AXIS_Z - (cm * ax + sm * az), hy + y, pz + c * PILLAR_AXIS_Z - (-sm * ax + cm * az), rot + turn, 1);
     }
   }
   for (let k = 1; k < 16; k++) {
-    if (k === 8) continue;
     const a = k * 22.5 * D, bx = hx + Math.sin(a) * 36.3, bz = hz + Math.cos(a) * 36.3;
-    at('sanctum_bay_door', bx, hy, bz, k * 22.5 + 180, 1); at('sanctum_bay_gallery', bx, hy + ASSETS.sanctum_bay_door.info.size[1], bz, k * 22.5 + 180, 1);
+    at('sanctum_bay_door', bx, hy, bz, k * 22.5 + 180, 1);
+    if (k !== 9) at('sanctum_bay_gallery', bx, hy + ASSETS.sanctum_bay_door.info.size[1], bz, k * 22.5 + 180, 1);
   }
   // the way in from the nave was a bare hole in the wall: an open archway of the bays' own make stands in it
   at('sanctum_portal', hx, hy, hz + 36.3, 180, 1);
-  // (the machine stands back on the dais, a landing's width behind the head of the stairs)
-  at('reliquary_engine_dais', hx, hy, hz - 27.5, 0, 1); at('reliquary_engine_core', hx, hy + ASSETS.reliquary_engine_dais.info.size[1], hz - 27.5 - 1.6, 0, 1);
-  at('great_brazier', hx - 13.5, hy, hz - 21); at('great_brazier', hx + 13.5, hy, hz - 21);
-  for (const k of [1, 2, 3, 5, 6, 7]) { const a = k * 45 * D; at('brazier', hx + Math.sin(a) * 25.5, hy, hz + Math.cos(a) * 25.5); }
-  // (two obelisks stood by the entrance once, 2.5 m from a pillar's middle: wholly inside its foot, and never seen)
-  at('votive_altar', hx - 8, hy, hz - 17, 30); at('votive_altar', hx + 8, hy, hz - 17, -30);
-  at('reliquary', hx - 4.2, hy, hz - 15.5, 15); at('reliquary', hx + 4.2, hy, hz - 15.5, -15);
-  // what the open crown lets in: no moonbeam reaches the floor, but the sky's own light does, cold and from straight above
-  Lights.add(hx, hy + 19, hz, 0.42, 0.56, 1, 2400, 64, 0).glow = 0.01; Lights.add(0, FLOOR + 6, -174, 0.45, 0.55, 0.9, 40, 14, 0).glow = 0.01;
-  for (const sg of [-1, 1]) { Lights.add(hx + sg * 13.5, hy + 7, hz - 21, 1, 0.5, 0.18, 70, 26, 0.5).glow = 0.01; Lights.add(sg * 10.5, FLOOR + 7, -104.5, 1, 0.5, 0.18, 80, 28, 0.5).glow = 0.01; }
+  // At the hall's head a knight of stone kneels in the water, as the two on the great stair kneel, and near twice their
+  // size: what the vigil is kept by, or for. The moon comes over the breach's lip onto its helm and shoulders; its
+  // knees are in the light of the two great fires either side of it, which are the only fires on the floor.
+  at('vigil_kneeler', hx, hy - 0.05, hz - 21, 0, 1.8);
+  for (const sg of [-1, 1]) { at('great_brazier', hx + sg * 12.6, hy, hz - 15.5); Lights.add(hx + sg * 12.6, hy + 7, hz - 15.5, 1, 0.5, 0.18, 60, 24, 0.5).glow = 0.01; }
+  // what the pillar lost, and the gallery: over the floor between the stump and the knight, out of reach, turning as slowly as the stones do
+  for (const [id, x, y, z, yaw, pitch, roll, loose] of HUNG) held(id, hx + x, hy + y, hz + z, yaw * D, pitch, roll, 1, loose);
+  // what the open crown and the breach let in besides the moon's own beam: the sky's light, cold and from above, and little of it
+  // (it is hung high, in the dome: what hangs in the hall is lit from over it, as the sky would light it, and is dark underneath)
+  Lights.add(hx, hy + 40, hz, 0.42, 0.56, 1, 1150, 90, 0).glow = 0.01; Lights.add(0, FLOOR + 6, -174, 0.45, 0.55, 0.9, 30, 14, 0).glow = 0.01;
+  for (const sg of [-1, 1]) Lights.add(sg * 10.5, FLOOR + 7, -104.5, 1, 0.5, 0.18, 80, 28, 0.5).glow = 0.01;
   // the forecourt's fires on the temple's face, up to its gable
   Lights.add(0, FLOOR + 25, -107, 1, 0.54, 0.22, 85, 30, 0.3).glow = 0.01;
   // and where the moon comes in by the lancets and lies on the floor (shell.ts), the floor gives a little of it back
@@ -313,7 +349,7 @@ export function placeProps(nav: NavField): number {
   }
   // (a fire set down by hand has stood inside an ice spire before now: say so while the place is being made)
   if (import.meta.env.DEV) for (const f of taken) {
-    if (f[3] !== 'brazier' || inside(f[0], f[1])) continue;
+    if (f[3] !== 'torch_post' || inside(f[0], f[1])) continue;
     // (a tree's reach is its crown's, and a fire may well stand under that)
     for (const q of taken) if (q !== f && !inside(q[0], q[1]) && !q[3].startsWith('frost_tree') && Math.hypot(q[0] - f[0], q[1] - f[1]) < q[2] * 0.8 + 0.7) console.warn(`vigil: the fire at ${f[0].toFixed(1)}, ${f[1].toFixed(1)} stands in a ${q[3]} (${q[0].toFixed(1)}, ${q[1].toFixed(1)})`);
   }
