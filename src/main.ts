@@ -19,7 +19,7 @@ import { Post, Q, renderer, scene } from './engine/post/pipeline';
 import { AOU, FXU, GRADEU, OUTU, RESU, SSRU, VOLU } from './engine/post/shaders';
 import { LENS, STORM, uHero, uTime, uViewH } from './engine/uniforms';
 import { CAM, PUNCH, SHAKE, VIEW, applyCamera, camera, worldToScreen } from './engine/view';
-import { Foes, loadFoes } from './foes/foes';
+import { Foes, loadFoes, loadWardens } from './foes/foes';
 import { ABILITIES } from './hero/abilities';
 import { HEROES, Hero, loadHero } from './hero/hero';
 import { Hud } from './ui/hud';
@@ -90,7 +90,9 @@ function* bootSeq(): Generator<boolean> {
   const chosen = pick as { level: string; hero: string };
   const needs = [...LEVELS[chosen.level].models, HEROES[chosen.hero].blade];
   fetchModels(view ? undefined : needs);
-  while (models < 1 || surfaces < 1 || !foesDone) { if (failed) throw failed; progress((models * 0.75 + surfaces * 0.25) * 0.6); yield true; }
+  let wardsDone = !LEVELS[chosen.level].wardens;
+  if (!wardsDone) loadWardens(aniso).then(() => { wardsDone = true; }, fail);
+  while (models < 1 || surfaces < 1 || !foesDone || !wardsDone) { if (failed) throw failed; progress((models * 0.75 + surfaces * 0.25) * 0.6); yield true; }
   loadHero(aniso, chosen.hero).then(() => { heroDone = true; }, fail);
   while (!heroDone) { if (failed) throw failed; yield true; }
   initMaterials(); yield false;

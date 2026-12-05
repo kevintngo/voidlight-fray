@@ -16,6 +16,7 @@ import { Q, renderer, scene } from '../../engine/post/pipeline';
 import { GRADEU, OUTU, RESU, VOLU } from '../../engine/post/shaders';
 import { GLSL_ROOF, LENS, ROOF, STORM, uBlight, uRes, uTime } from '../../engine/uniforms';
 import { CAM, camera } from '../../engine/view';
+import type { SpawnTable } from '../../foes/foes';
 import { BLADE, type Hero } from '../../hero/hero';
 import { B } from '../builder';
 import { Land } from '../land';
@@ -33,8 +34,24 @@ import { buildShell, shellGround, shellWalls, updateHeld } from './shell';
 import { Snow } from './snow';
 import { Still } from './still';
 
-/** Where the Vigil's packs will keep (none yet): the two terraces. */
-export const VIGIL_PACKS: Array<[number, number, number, number]> = [];
+/**
+ * Who keeps the Vigil, and where each stands until the knight comes near (they face down the road, the way he comes).
+ * Out of doors only, and nothing in the temple: what is under the dome is not theirs to keep.
+ *   the lower terrace: the small ones first, and one tall one at the road out of it
+ *   the head of the road up: one that runs, and comes down the slope at him
+ *   the upper terrace: three kinds together, one of them standing off with its bow at the stair's foot
+ *   the forecourt: the shield before the door, and small ones about its feet
+ * (None of them goes over an edge: the mountain's drops are walled with stone or lie beyond where a body may be.)
+ */
+export const VIGIL_WARDENS: SpawnTable = {
+  packs: [], small: ['skitter'], big: 'bulwark', edges: false,
+  posts: [
+    ['skitter', -9, 12, 0], ['lancer', -3, -1, 0],
+    ['hound', 8, -28, 0],
+    ['lancer', 2, -42, 0], ['hound', 19, -49, -0.5], ['arbalest', 5, -61, 0],
+    ['bulwark', 0, -105, 0], ['skitter', -13, -99, 0.4],
+  ],
+};
 
 /** What the camera must keep above. */
 export const vigilFloor = (x: number, z: number): number => floorY(x, z) ?? (inside(x, z) ? HALL.y : groundY(x, z));

@@ -22,7 +22,7 @@ import { parseArgs } from 'node:util';
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO = resolve(HERE, '..');
 const SPEND_LOG = join(REPO, 'art', 'spend.jsonl');
-const TOTAL_CAP = 200; // dollars; a guard against runaway loops, not a budget
+const TOTAL_CAP = 250; // dollars; a guard against runaway loops, not a budget
 
 function findKey() {
   if (process.env.FAL_KEY) return process.env.FAL_KEY;

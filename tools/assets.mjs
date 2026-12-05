@@ -19,7 +19,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { cloneDocument, dedup, flatten, getBounds, meshopt, prune, simplify, transformMesh, weld } from '@gltf-transform/functions';
@@ -254,6 +254,15 @@ async function finish(a, index) {
     const v = [0, 0, 0], y = (i) => pos.getElement(i, v)[1];
     for (let i = 0; i < src.length; i += 3) if (Math.max(y(src[i]), y(src[i + 1]), y(src[i + 2])) >= a.cut) keep.push(src[i], src[i + 1], src[i + 2]);
     prim.setIndices((idx ?? doc.createAccessor()).setType('SCALAR').setArray(Uint32Array.from(keep)));
+  }
+  // `to`: it is a part of something put together elsewhere (an enemy's body, which Blender fits limbs to:
+  // tools/blender/wardens.py). It is written there whole and plain, and is no model of the game's own.
+  if (a.to) {
+    await doc.transform(prune(), dedup());
+    await mkdir(dirname(join(REPO, a.to)), { recursive: true });
+    await io.write(join(REPO, a.to), doc);
+    console.log(`finished ${a.id}: ${size.join(' x ')} m, ${Math.round(triCount(doc))} tris (from ${Math.round(before)}), to ${a.to}`);
+    return;
   }
   // A second copy with a fifth of the triangles and no pictures of its own (it wears the first's): what stands far
   // off is drawn from it, and so is everything's shadow and the map of where the rain can fall. (Enough of the shape
