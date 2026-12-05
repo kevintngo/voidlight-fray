@@ -16,8 +16,10 @@ const D = Math.PI / 180;
 interface Opt { clean: boolean; walk?: boolean; sy?: number; lit?: number; tilt?: readonly [number, number] }
 /** How much brighter than painted the fires burn: they are most of the light there is in the temple's shadow and under its roof. */
 const FIRE: Record<string, number> = {
-  brazier: 2.2, great_brazier: 3, nave_column: 2.4, sanctum_pillar: 2.6, star_chandelier: 2.6, knight_alcove: 2, wayside_shrine: 2, road_arch: 2, waymark_sword: 1.6, reliquary_engine_core: 2,
-  ice_spikes: 0, ice_spire: 0, ice_block_a: 0, frozen_fall: 0, star_obelisk: 0.14, hull_ribs: 0.07, frost_tree_a: 0.08, lectern: 0.4, chart_table: 0.4, astrolabe: 0.5, nave_window: 0.5, reliquary: 0.5,
+  brazier: 2.2, great_brazier: 3, nave_column: 2.4, sanctum_pillar_drum: 2.6, star_chandelier: 2.6, knight_alcove: 2, wayside_shrine: 2, road_arch: 2, waymark_sword: 1.6, reliquary_engine_core: 2,
+  // (the door's two window slits are windows, as the gable's are, and not lamps)
+  vigil_portal: 0.6,
+  ice_spikes: 0, ice_spire: 0, ice_block_a: 0, frozen_fall: 0, star_obelisk: 0.14, frost_tree_a: 0.08, lectern: 0.4, chart_table: 0.4, astrolabe: 0.5, nave_window: 0.5, reliquary: 0.5,
 };
 /**
  * How much of its painted glow each thing keeps (vigil.ts turns the paint down; the lights above follow). The cold
@@ -25,17 +27,17 @@ const FIRE: Record<string, number> = {
  * and by fire.
  */
 export const GLOW: Record<string, number> = {
-  ice_spikes: 0.05, ice_spire: 0.05, ice_block_a: 0.05, frozen_fall: 0.06, ice_shards: 0.05, star_obelisk: 0.2, hull_ribs: 0.1, frost_tree_a: 0.1, lectern: 0.45, chart_table: 0.45,
-  waymark_sword: 0.55, road_arch: 0.6, wayside_shrine: 0.6, nave_column: 0.8, sanctum_pillar: 0.8, star_chandelier: 0.8, knight_alcove: 0.8,
-  nave_window: 0.55, reliquary: 0.55, ring_gate: 0.35, sky_monolith: 0.3,
+  ice_spikes: 0.05, ice_spire: 0.05, ice_block_a: 0.05, frozen_fall: 0.06, ice_shards: 0.05, star_obelisk: 0.2, frost_tree_a: 0.1, lectern: 0.45, chart_table: 0.45,
+  waymark_sword: 0.55, road_arch: 0.6, wayside_shrine: 0.6, nave_column: 0.8, sanctum_pillar_drum: 0.8, star_chandelier: 0.8, knight_alcove: 0.8,
+  nave_window: 0.55, reliquary: 0.55, ring_gate: 0.35, sky_monolith: 0.3, vigil_portal: 0.6,
 };
 /** Every model the Vigil is built from (level.ts hands this to whoever fetches them). */
 export const VIGIL_MODELS = (
   'vigil_portal vigil_door vigil_colossus vigil_kneeler vigil_wall vigil_buttress vigil_spire road_arch banner_pole brazier balustrade balustrade_pier '
-  + 'star_obelisk wayside_shrine sword_grave frozen_knight chain_run hull_ribs frost_rock_a frost_rock_b frost_rock_c frost_cliff ice_spikes ice_spire '
-  + 'frozen_fall nave_column knight_alcove votive_altar reliquary tomb_effigy nave_window lectern sanctum_gate reliquary_engine_dais reliquary_engine_core sanctum_pillar great_brazier '
-  + 'sanctum_pillar_foot sanctum_bay_door sanctum_bay_gallery sanctum_portal starship_wreck fallen_titan ring_gate watchtower sky_island_a sky_island_b sky_monolith waymark_sword votive_cairn '
-  + 'chart_table star_chandelier astrolabe sword_ark blade_rack frost_tree_a frost_tree_b dead_tree '
+  + 'star_obelisk wayside_shrine sword_grave frozen_knight chain_run frost_rock_a frost_rock_b frost_rock_c frost_cliff ice_spikes ice_spire '
+  + 'frozen_fall nave_column knight_alcove votive_altar reliquary tomb_effigy nave_window lectern sanctum_gate reliquary_engine_dais reliquary_engine_core great_brazier '
+  + 'sanctum_pillar_foot sanctum_pillar_drum sanctum_pillar_niche sanctum_pillar_crown sanctum_bay_door sanctum_bay_gallery sanctum_portal starship_wreck fallen_titan ring_gate watchtower sky_island_a sky_island_b sky_monolith waymark_sword votive_cairn hull_bow hull_rib '
+  + 'chart_table star_chandelier astrolabe sky_ark blade_rack frost_tree_a frost_tree_b dead_tree '
   + 'frost_rock_d frost_rock_e snow_boulder scree_stones snow_pine_a snow_pine_b fallen_log frost_shrub snow_tussock ice_block_a ice_shards sword_grave_b spear_stand shield_cairn fallen_colossus'
 ).split(' ');
 
@@ -71,8 +73,21 @@ function far(id: string, x: number, y: number, z: number, yaw = 0, s = 1, pitch 
   }
 }
 
-/** Where the middle of a hall pillar's foot is from the pillar's own middle, along its depth (m). */
-const PILLAR_FOOT_Z = -2.35;
+/** The wrecked hull on the upper terrace, along its own length (z): its bow, then its ribs, each smaller than the last. [model, x, z, turn, size, sunk] */
+const HULL: ReadonlyArray<readonly [string, number, number, number, number, number]> = [
+  ['hull_bow', 0, 11, 0, 1, -0.6], ['hull_rib', 0, -4.5, 0, 1.04, -0.5], ['hull_rib', 0.3, -11, 4, 0.95, -0.7], ['hull_rib', -0.2, -17, -5, 0.86, -0.6], ['hull_rib', 0.2, -22.5, 3, 0.77, -0.8],
+];
+/** Where the middle of a hall pillar's foot is from the pillar's own middle, along its depth (m); and where its shaft's axis is. */
+const PILLAR_FOOT_Z = -2.35, PILLAR_AXIS_Z = -2.5;
+/**
+ * A hall pillar above its foot, in storeys: the drum with its bowl of embers, the niche with its knight, the crown that
+ * spreads to meet its neighbours'. Each: how high it begins above the hall's floor; where the shaft's axis stands in
+ * the model's own box (x, z), none of them being a plain round thing with its middle in the middle; and how far it is
+ * turned about that axis (the drum's bowl was made a third of the way round its side, and belongs under the knight).
+ */
+const PILLAR_SHAFT: ReadonlyArray<readonly [string, number, number, number, number]> = [
+  ['sanctum_pillar_drum', 7.9, -0.26, -0.58, -35], ['sanctum_pillar_niche', 17.8, -0.02, 0.06, 0], ['sanctum_pillar_crown', 26, -0.3, 0.58, 0],
+];
 
 export function placeProps(nav: NavField): number {
   let n = 0;
@@ -136,7 +151,11 @@ export function placeProps(nav: NavField): number {
   g('brazier', 14.5, -30.5);
   // ---- the upper terrace: the glacier's tongue across it, an old hull's ribs on its uphill side, ice standing out of the ice
   const t1 = TERRACE[1];
-  g('hull_ribs', t1.x - 19.5, t1.z + 4, 12, 1, -0.6); g('frost_cliff', t1.x - 28, t1.z - 15, 80); g('frost_tree_a', t1.x - 15, t1.z - 17.5, 200); g('frost_tree_b', t1.x + 19, t1.z + 15, 300);
+  // (the old hull was one model forty-four metres long, and at arm's length next to nothing: it is its bow and four of
+  // its ribs now, each a model of its own, standing along the line the one lay on)
+  { const r = 12 * D, c = Math.cos(r), s = Math.sin(r), X = t1.x - 19.5, Z = t1.z + 4;
+    for (const [id, lx, lz, turn, sc, dy] of HULL) g(id, X + c * lx + s * lz, Z - s * lx + c * lz, 12 + turn, sc, dy); }
+  g('frost_cliff', t1.x - 28, t1.z - 15, 80); g('frost_tree_a', t1.x - 15, t1.z - 17.5, 200); g('frost_tree_b', t1.x + 19, t1.z + 15, 300);
   g('ice_spire', t1.x + 15.5, t1.z + 4.5, 40); g('ice_spire', t1.x - 9.5, t1.z + 15.6, 200, 0.8); g('ice_spikes', t1.x + 9, t1.z + 1.5, 0); g('ice_spikes', t1.x - 3.5, t1.z + 9, 90, 0.8);
   g('ice_spikes', t1.x + 19.5, t1.z - 3.5, 200, 1.2); g('frozen_fall', t1.x + 27.5, t1.z + 0.5, 90, 1, -11); g('astrolabe', t1.x + 13, t1.z + 17, -30); g('star_obelisk', t1.x + 17.5, t1.z - 13.5, -60);
   g('frozen_knight', t1.x + 6.5, t1.z + 12.5, 150); g('shield_cairn', t1.x - 9, t1.z - 12, 40); g('spear_stand', t1.x + 12.5, t1.z - 17, -30); g('votive_cairn', t1.x - 6, t1.z + 19.5);
@@ -178,13 +197,15 @@ export function placeProps(nav: NavField): number {
   const hy = HALL.y, hx = HALL.x, hz = HALL.z;
   // What one model holds of detail is thin when it is spread over thirty metres, and thinnest where the eye is nearest
   // it. So the great things of the hall are built in storeys, each a model of its own made in finer detail: a pillar's
-  // foot under its shaft (the old pillar, cut off above the foot: art/manifest.json, "cut"), a bay's door under its
-  // gallery, the engine's stepped dais under the machine.
+  // foot under the three storeys of its shaft, a bay's door under its gallery, the engine's stepped dais under the machine.
   for (let k = 0; k < 8; k++) {
     const deg = 22.5 + k * 45, a = deg * D, px = hx + Math.sin(a) * 31.5, pz = hz + Math.cos(a) * 31.5, rot = deg + 180;
-    at('sanctum_pillar', px, hy, pz, rot, 1);
-    // (the pillar's foot is not under the middle of its box: its crown spreads further forward than back)
-    at('sanctum_pillar_foot', px + Math.sin(rot * D) * PILLAR_FOOT_Z, hy, pz + Math.cos(rot * D) * PILLAR_FOOT_Z, rot, 1);
+    const c = Math.cos(rot * D), s = Math.sin(rot * D);
+    at('sanctum_pillar_foot', px + s * PILLAR_FOOT_Z, hy, pz + c * PILLAR_FOOT_Z, rot, 1);
+    for (const [id, y, ax, az, turn] of PILLAR_SHAFT) {
+      const cm = Math.cos((rot + turn) * D), sm = Math.sin((rot + turn) * D);
+      at(id, px + s * PILLAR_AXIS_Z - (cm * ax + sm * az), hy + y, pz + c * PILLAR_AXIS_Z - (-sm * ax + cm * az), rot + turn, 1);
+    }
   }
   for (let k = 1; k < 16; k++) {
     if (k === 8) continue;
@@ -283,7 +304,7 @@ export function placeProps(nav: NavField): number {
   far('sky_island_a', -250, 150, -360, 40 * D, 2.3, 0, 0, true, [0.5, 46, 0, 0, 1]); far('sky_island_b', 250, 96, -30, 200 * D, 1.5, 0, 0, true, [2.4, 58, 0.0016, 0, 1]);
   far('sky_island_b', 640, 250, -640, 80 * D, 3.2, 0, 0, false, [5, 71, -0.0012, 0, 1]); far('sky_island_a', 980, 330, 420, 150 * D, 4, 0, 4 * D, false, [7, 83, 0.0009, 0, 1]);
   far('sky_monolith', -118, 92, 66, 30 * D, 1.1, 0, 6 * D, false, [1.3, 37, 0.011, 0, 1]); far('sky_monolith', 170, 150, -280, 100 * D, 1.9, 0, -5 * D, false, [2.2, 49, -0.007, 0, 1]); far('sky_monolith', 80, 300, -760, 0, 3.4, 4 * D, 0, false, [4, 63, 0.004, 0, 1]);
-  far('sword_ark', 1050, 330, -980, -60 * D, 13, 0, 3 * D, true, [9, 97, 0, 130, 640]);
+  far('sky_ark', 1050, 330, -980, -70 * D, 13, 0, 3 * D, true, [9, 97, 0, 130, 640]);
   // the nearest island is held to the mountain by chains
   for (let c = 0; c < 2; c++) {
     const ax = -205 + c * 26, ay = 150, az = -340 + c * 40, bx = -72 + c * 14, bz = -150 + c * 60, by = groundY(bx, bz, 8) - 2;

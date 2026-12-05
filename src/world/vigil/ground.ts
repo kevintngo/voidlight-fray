@@ -159,22 +159,28 @@ const groundPatch: Patch = {
     N0 = normalize(mix(N0, vec3(fxz.x, sqrt(max(1. - dot(fxz, fxz), .02)), fxz.y), fk));
     vgLit = mix(vVgM.z, fq.b, fk); vgAo = mix(1., fq.a, fk);
     float near = 1. - smoothstep(70., 190., vgDist), steep = 1. - N0.y;
+    // (a bank is shaded by a slope smoothed over its corners, and its own face is steeper than that: what is laid on
+    // the ground from above is laid by the face, or it runs down a bank in streaks)
+    vec3 Ng = normalize(cross(dFdx(vWPos), dFdy(vWPos))); float steepG = max(steep, (1. - abs(Ng.y))*near), lie = 1. - smoothstep(.14, .36, steepG);
     float n1 = ffbm(g*.043 + 3.), n2 = fn(g*.37 + 11.), n3 = fn(g*2.3 + 5.), nF = ffbm(g*.0041 + 1.7);
     float pave = mix(vVgM.x, F.b, inF), ice = mix(vVgM.y, F.a, inF);
     // ---- snow: two sizes of it, so it never falls into step with itself
     VgL S = VgL(vec3(.86, .88, .9), .5, vec2(0.), .85, 1.);
-    // (the pictures of it are all fine ripple, which laid everywhere is corduroy: they give it its grain and little more;
-    // its shape is the wind's, broad and soft, worked out here)
-    if (near > 0.){ VgL a = vgTap(0., g, 2.9, .4), b = vgTap(0., g + 7.7, 9.7, 1.9); VgL ab = vgMix(a, b, .5); ab.c = mix(vec3(.86, .88, .9), ab.c, .45); ab.n *= .3; S = vgMix(S, ab, near);
+    // (the picture of it is its crust, fine and even, with no ripple of its own: a ripple in the picture, laid at two
+    // sizes, is corduroy. Its shape is the wind's, broad and soft, worked out here)
+    if (near > 0.){ VgL a = vgTap(0., g, 2.9, .4), b = vgTap(0., g + 7.7, 9.7, 1.9); VgL ab = vgMix(a, b, .5); ab.c = mix(vec3(.86, .88, .9), ab.c, .45); ab.n *= .6*lie; S = vgMix(S, ab, near);
       vec2 gd = g*.19 + 2.3; float d0 = ffbm(gd), dx = ffbm(gd + vec2(.12, 0.)), dz = ffbm(gd + vec2(0., .12)); S.n += vec2(d0 - dx, d0 - dz)*2.6*near; S.c *= .93 + .14*d0; }
     S.c = mix(vec3(dot(S.c, vec3(.3333))), S.c, .7)*vec3(.9, .94, 1.03);
     // the wind's ripples across it, lying square to the wind
-    vec2 wd = vec2(.82, .57), q = vec2(dot(g, wd), dot(g, vec2(-wd.y, wd.x)))*vec2(.3, 1.7);
+    // (the wind never runs quite straight: its lines wander, or they are ruled)
+    vec2 gw = g + (vec2(fn(g*.083 + 9.), fn(g*.083 + 31.)) - .5)*7. + (vec2(fn(g*.31 + 4.), fn(g*.31 + 57.)) - .5)*1.3;
+    vec2 wd = vec2(.82, .57), q = vec2(dot(gw, wd), dot(gw, vec2(-wd.y, wd.x)))*vec2(.3, 1.7);
     float r0 = fn(q), rx = fn(q + vec2(.05, 0.)), ry = fn(q + vec2(0., .05));
     // (they lie in fields, where the wind has a run at the snow, and die out between: and a second, slower set crosses them)
-    vec2 q2 = vec2(dot(g, vec2(.94, .34)), dot(g, vec2(-.34, .94)))*vec2(.11, .52) + 7.3; float s0 = fn(q2), sx = fn(q2 + vec2(.05, 0.)), sy = fn(q2 + vec2(0., .05));
-    vec2 rip = (wd*(rx - r0)*.3 + vec2(-wd.y, wd.x)*(ry - r0)*1.7)*7.*smoothstep(.46, .7, n1 + (n2 - .5)*.3)*(1. - smoothstep(18., 90., vgDist))
-      + (vec2(.94, .34)*(sx - s0)*.11 + vec2(-.34, .94)*(sy - s0)*.52)*16.*(1. - smoothstep(30., 120., vgDist));
+    vec2 q2 = vec2(dot(gw, vec2(.94, .34)), dot(gw, vec2(-.34, .94)))*vec2(.11, .52) + 7.3; float s0 = fn(q2), sx = fn(q2 + vec2(.05, 0.)), sy = fn(q2 + vec2(0., .05));
+    vec2 rip = (wd*(rx - r0)*.3 + vec2(-wd.y, wd.x)*(ry - r0)*1.7)*5.5*smoothstep(.5, .74, n1 + (n2 - .5)*.3)*(1. - smoothstep(18., 90., vgDist))
+      + (vec2(.94, .34)*(sx - s0)*.11 + vec2(-.34, .94)*(sy - s0)*.52)*13.*smoothstep(.3, .62, fn(g*.027 + 17.) + (n2 - .5)*.2)*(1. - smoothstep(30., 120., vgDist));
+    rip *= lie;
     vec2 nrm = S.n*.55 - rip*.05, nfar = vec2(0.);
     // far off, where no stone or drift can be told apart, the mountain still has a grain to it
     if (near < 1.){ vec2 gq = g*.034; float f0 = ffbm(gq), fx = ffbm(gq + vec2(.3, 0.)), fz = ffbm(gq + vec2(0., .3)); nfar = vec2(f0 - fx, f0 - fz)*1.5; }
@@ -216,18 +222,26 @@ const groundPatch: Patch = {
     // ---- bare rock where it is too steep for snow to lie; a face is laid from the side so it does not smear
     // (far off, where the slope is the mountain's own and not a mesh's, snow lies on all but its walls)
     float rock = smoothstep(.3 + fk*.1, .47 + fk*.13, steep + (n1 - .5)*.22 + (n2 - .5)*.1 + (nF - .5)*.16*(1. - near));
+    // (and a bank's own face is bare whatever the slope round it: its edge is broken by a grain that runs with the face)
+    rock = max(rock, smoothstep(.44, .62, steepG + (fn(vec2(g.x*.31 + vWPos.y*.83, g.y*.31 + vWPos.y*.47)) - .5)*.18));
     if (rock > .01){
       // (far off the rock is beds of it, one on another, each its own grey)
       VgL R = VgL(vec3(.21, .23, .28)*(.74 + .5*fn(vec2(vWPos.y*.045 + nF*5., n1*3.))), .5, vec2(0.), .8, 1.);
       if (near > 0.){
-        vec2 gs = steep > .52 ? (abs(N0.x) > abs(N0.z) ? vWPos.zy : vWPos.xy) : g;
-        vgDx = dFdx(gs); vgDy = dFdy(gs);
-        VgL a = vgTap(1., gs, 5.7, .3); a.c *= vec3(.62, .68, .84);
-        R = vgMix(R, a, near); vgDx = dFdx(g); vgDy = dFdy(g); }
+        // (from above where it slopes; from the side, the two sides blended, where it stands)
+        float side = smoothstep(.3, .5, steepG);
+        VgL a = vgTap(1., g, 5.7, .3);
+        if (side > 0.){
+          float wx = Ng.x*Ng.x, wz = Ng.z*Ng.z, kx = smoothstep(.3, .7, wx/max(wx + wz, 1e-4));
+          vec2 gs = vWPos.xy; vgDx = dFdx(gs); vgDy = dFdy(gs); VgL b = vgTap(1., gs, 5.7, .3);
+          if (kx > 0.){ gs = vWPos.zy + 3.1; vgDx = dFdx(gs); vgDy = dFdy(gs); b = vgMix(b, vgTap(1., gs, 5.7, .3), kx); }
+          b.n = vec2(0.); a = vgMix(a, b, side); vgDx = dFdx(g); vgDy = dFdy(g); }
+        a.c *= vec3(.62, .68, .84);
+        R = vgMix(R, a, near); }
       // snow keeps to the rock's ledges
       float keep = smoothstep(.75, .45, rock + (R.h - .5)*.5);
       rock *= 1. - keep*.8;
-      L = vgMix(L, R, rock); nrm = mix(nrm, R.n*1.3*step(steep, .52), rock); snow *= 1. - rock; }
+      L = vgMix(L, R, rock); nrm = mix(nrm, R.n*1.3, rock); snow *= 1. - rock; }
 
     // ---- where a fire has melted it to the ground: wet stone and black earth, and the snow's edge round it grey with water
     if (near > 0. && inF > .5 && dep < .1){
