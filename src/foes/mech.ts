@@ -5,7 +5,7 @@
 //
 // What lives in the Fray has the same body with more to it: shell and organ over the metal (a second material, below),
 // and chains: tendrils and things that hang, each a string of rigid segments that follows where its root is carried.
-import { Color, Group, Matrix4, Mesh, Quaternion, Vector3, Vector4, type BufferGeometry, type IUniform, type MeshStandardMaterial } from 'three';
+import { Color, Group, Matrix4, Mesh, MeshStandardMaterial, Quaternion, Vector3, Vector4, type BufferGeometry, type IUniform, type Texture } from 'three';
 import { R, RS, angDiff, clamp, damp, sat } from '../core/math';
 import { TEX, patch, std, type Patch } from '../engine/materials';
 import { FX } from '../engine/particles';
@@ -30,6 +30,8 @@ export interface MechU {
   uFx: { value: Vector4 }; uEdge: { value: Color }; uHit: { value: Color }; uLamp: { value: number }; uGrain: { value: number }; uSize: { value: number }; uWear: { value: Vector4 };
   /** grown things only: the colour of its organs; (where its pulse is, in beats; how far its organs have gone white; the film on its shell, nm; how far its sacs are swollen, m) */
   uOrgan: { value: Color }; uBio: { value: Vector4 };
+  /** where a blade has just met it (the world's metres) and how hot the mark still is; the way the edge went */
+  uScar: { value: Vector4 }; uScarDir: { value: Vector3 }; uScarUp: { value: Vector3 };
   /** where the knight is (everyone's: the picture's own) */
   uKnightAt: { value: Vector4 };
 }
@@ -143,15 +145,71 @@ const mechPatch = (U: MechU): Patch => ({
     totalEmissiveRadiance += uHit*uFx.y*uFx.y*(.1 + foeRim);
     totalEmissiveRadiance += (vec3(.25, .55, 1.)*foeRim*.55 + vec3(.012, .03, .05))*uFx.z;`,
 });
-const newU = (grain: number, bio?: Bio, wear: Wear = WEAR, size = 1): MechU => ({
+export const newU = (grain: number, bio?: Bio, wear: Wear = WEAR, size = 1): MechU => ({
   uFx: { value: new Vector4(0, 0, 0, 0) }, uEdge: { value: new Color() }, uHit: { value: new Color(0.36, 0.25, 0.15) }, uLamp: { value: 1 }, uGrain: { value: grain }, uSize: { value: size },
   // (no two pieces are as far gone as each other)
   uWear: { value: new Vector4(sat(wear[0] * R(0.8, 1.2)), sat(wear[1] * R(0.45, 1.5)), sat(wear[2] * R(0.7, 1.25)), R(40)) },
   uOrgan: { value: bio ? new Color(bio.organ[0], bio.organ[1], bio.organ[2]) : new Color() }, uBio: { value: new Vector4(0, 0, bio?.film ?? 260, 0) },
+  uScar: { value: new Vector4(0, 0, 0, 0) }, uScarDir: { value: new Vector3(1, 0, 0) }, uScarUp: { value: new Vector3(0, 1, 0) },
   uKnightAt: FXU.uKnight as { value: Vector4 },
 });
 function mechMaterial(U: MechU): MeshStandardMaterial {
   return patch(std(TEX.hullplate, { envMapIntensity: 0.75 }), mechPatch(U));
+}
+
+// ------------------------------------------------------------------ the look of what was made elsewhere
+// A piece that comes with pictures of its own (the Wardens: wardens.ts) wears those, and none of the wear above: what
+// it is made of and how old it is are already painted on it. It answers a blow, burns, rimes and goes to nothing as
+// plate does. Its light is its own picture's (an eye, lit), and uLamp dims and gutters that as it does any lamp.
+const hidePatch = (U: MechU): Patch => ({
+  key: 'hide',
+  body: true,
+  uniforms: U as unknown as Record<string, IUniform>,
+  vsPars: 'varying vec4 vFx; varying vec3 vOp, vOn, vWp; uniform float uGrain, uSize;',
+  vsMove: 'vFx = vec4(0.); vOp = position*uGrain*uSize; vOn = objectNormal; vWp = (modelMatrix*vec4(position, 1.)).xyz;',
+  fsPars: MECH_PARS + 'uniform vec4 uScar; uniform vec3 uScarDir, uScarUp; varying vec3 vWp;',
+  fsAlbedo: /* glsl */ `
+    foeWindow();
+    float foeZ = foeF(vOp*6.5), foeCut = uFx.x*1.12 - .06, foeEdge = 0.;
+    if (uFx.x > 0.){ if (foeZ < foeCut) discard; foeEdge = 1. - smoothstep(foeCut, foeCut + .09, foeZ); }
+    float foeHot = smoothstep(.72, .22, foeF(vOp*4.3 + 9.1) - uFx.w*.3)*uFx.w;
+    // where an edge has just crossed it: a line of the plate struck bright, wide at first and drawing in as it cools
+    float foeScar = 0.;
+    if (uScar.w > 0.){
+      // (the edge's path is a plane through the thing: the mark is where its surface meets that, on the side that was struck)
+      vec3 sd = vWp - uScar.xyz; float sa = dot(sd, uScarDir), sn = dot(sd, uScarUp); vec3 sr = sd - uScarDir*sa - uScarUp*sn;
+      float ragged = foeF(vOp*21. + 4.), heat = uScar.w;
+      foeScar = exp(-sn*sn/(.0005 + .008*heat*heat))*exp(-sa*sa*4.5)*exp(-dot(sr, sr)*7.)*(.5 + ragged)*heat;
+      foeScar += exp(-dot(sd, sd)*9.)*.2*heat*heat;
+    }
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.03, .026, .024), saturate(uFx.w)*.6);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.3, .46, .62)*(.6 + .6*foeN(vOp*38.)), uFx.z*.85);`,
+  fsSurface: /* glsl */ `roughnessFactor = mix(roughnessFactor, .2, uFx.z);`,
+  fsEmissive: /* glsl */ `
+    totalEmissiveRadiance *= uLamp*(1. - uFx.z*.8);
+    totalEmissiveRadiance += uEdge*foeEdge*11.;
+    totalEmissiveRadiance += foeBB(foeTemp(foeHot, vOp));
+    totalEmissiveRadiance += mix(vec3(1., .2, .03), vec3(1.3, 1.05, .8), saturate(foeScar*1.4 - .25))*foeScar*foeScar*7.;
+    float foeRim = pow(1. - abs(dot(normal, normalize(vViewPosition))), 2.2);
+    totalEmissiveRadiance += uHit*uFx.y*uFx.y*(.1 + foeRim);
+    totalEmissiveRadiance += (vec3(.25, .55, 1.)*foeRim*.55 + vec3(.012, .03, .05))*uFx.z;`,
+});
+/** The pictures a made piece wears: colour, relief, and occlusion / roughness / metal as one; what of it is lit, and what colour that light is. */
+export interface Hide {
+  map: Texture | null; normalMap: Texture | null; orm: Texture | null; emissiveMap?: Texture | null;
+  /** how much of its painted metal it is let be (generated models come out more metal than they look), and how much sky it mirrors */
+  metal?: number; env?: number;
+  glow?: readonly [number, number, number];
+  /** its vertices carry a tint (the dark of a cut face) */
+  tint?: boolean;
+}
+/** A maker of materials for pieces that wear `h` (one material a piece: each is struck, and goes, on its own). */
+export function hide(h: Hide): (U: MechU) => MeshStandardMaterial {
+  return (U) => {
+    const m = new MeshStandardMaterial({ map: h.map, normalMap: h.normalMap, roughnessMap: h.orm, roughness: 1, metalness: h.metal ?? 1, envMapIntensity: h.env ?? 0.5, vertexColors: !!h.tint });
+    if (h.emissiveMap && h.glow) { m.emissiveMap = h.emissiveMap; m.emissive.setRGB(h.glow[0], h.glow[1], h.glow[2]); }
+    return patch(m, hidePatch(U));
+  };
 }
 
 // ------------------------------------------------------------------ the look of what has grown
@@ -279,6 +337,8 @@ export interface LinkDef {
   limb?: boolean;
   /** too slight to throw a shadow worth drawing */
   slight?: boolean;
+  /** it wears pictures of its own, and not plate (see hide) */
+  skin?: (U: MechU) => MeshStandardMaterial;
 }
 export interface LegDef {
   up: string; low: string; foot?: string;
@@ -316,6 +376,8 @@ export interface Motion {
   hp: number; stiff: number; burn: number;
   /** dying: of what, how long the dying takes, and the way the blow that did it was going */
   death: string; dur: number; dx: number; dz: number;
+  /** struck this instant past: how hard it still feels it (1 at the blow, 0 a third of a second on), and the way the blow went, in its own frame (x to its left, z ahead) */
+  jolt?: number; jx?: number; jz?: number;
 }
 export interface Blueprint {
   links: LinkDef[]; legs: LegDef[];
@@ -426,7 +488,7 @@ export class Body {
     this.root.scale.setScalar(size);
     const by: Record<string, Piece> = {};
     for (const d of bp.links) {
-      const U = newU(1 / bp.height, bp.bio, bp.wear, size), mat = bp.bio ? bioMaterial(U) : mechMaterial(U), mesh = new Mesh(d.geo, mat), bb = d.geo.boundingBox!;
+      const U = newU(1 / bp.height, bp.bio, bp.wear, size), mat = d.skin ? d.skin(U) : bp.bio ? bioMaterial(U) : mechMaterial(U), mesh = new Mesh(d.geo, mat), bb = d.geo.boundingBox!;
       mesh.castShadow = !d.slight; mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.position.set(d.at[0], d.at[1], d.at[2]);
       const p: Piece = { def: d, mesh, mat, U, on: true, ctr: bb.getCenter(new Vector3()), half: bb.getSize(new Vector3()).multiplyScalar(0.5) };
       this.pieces.push(p); by[d.name] = p; this.L[d.name] = mesh;
@@ -714,6 +776,10 @@ export class Body {
     for (const p of this.pieces) if (p.on) { p.U.uFx.value.set(gone, flash, rime, heat); p.U.uLamp.value = this.lamp; const b = p.U.uBio.value; b.x = this.beat; b.y = this.flare; b.w = this.swell; }
   }
   hitColour(r: number, g: number, b: number): void { for (const p of this.pieces) if (p.on) p.U.uHit.value.setRGB(r, g, b); }
+  /** The mark an edge has left on it: where (the world's), the way the edge went and the plane's own normal (unit, square to each other), and how hot it still is (0: none). */
+  scar(x: number, y: number, z: number, e: Vector3, n: Vector3, heat: number): void {
+    for (const p of this.pieces) if (p.on) { p.U.uScar.value.set(x, y, z, heat); p.U.uScarDir.value.copy(e); p.U.uScarUp.value.copy(n); }
+  }
   /** The colour its edges burn as it goes to nothing (paint's `gone`). */
   edge(c: readonly [number, number, number]): void { for (const p of this.pieces) if (p.on) p.U.uEdge.value.setRGB(c[0], c[1], c[2]); }
   /** Somewhere on it, in the world. */
@@ -775,6 +841,8 @@ export interface Throw {
   twitch?: number; smoke?: number;
   /** it bleeds light of this colour while it flies */
   bleed?: readonly [number, number, number];
+  /** how long its going takes (s; 0.7 if left out), and what goes up from it meanwhile: sparks of this colour (as what lies dead in the Fray goes) */
+  fade?: number; motes?: readonly [number, number, number];
 }
 interface Chunk {
   mesh: Mesh; mat: MeshStandardMaterial | null; U: MechU | null; ctr: Vector3; half: Vector3; flat: number;
@@ -782,14 +850,15 @@ interface Chunk {
   age: number; life: number; heat: number; ice: boolean; lamp: number; acc: number; size: number; base: number;
   to: readonly [number, number, number] | null; wait: number; pooled: boolean;
   lit: number; roll: boolean; twitch: number; smoke: number; bleed: readonly [number, number, number] | null;
+  fade: number; motes: readonly [number, number, number] | null;
 }
 const SCRAP_N = 40, CHIP_N = 28;
 const _dq = new Quaternion(), _ax = new Vector3(), _c = new Vector3();
-const blank = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, age: 0, life: 0, heat: 0, ice: false, lamp: 0, acc: 0, size: 1, base: 1, to: null, wait: 0, lit: 0, roll: false, twitch: 0, smoke: 0, bleed: null };
+const blank = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, age: 0, life: 0, heat: 0, ice: false, lamp: 0, acc: 0, size: 1, base: 1, to: null, wait: 0, lit: 0, roll: false, twitch: 0, smoke: 0, bleed: null, fade: 0.7, motes: null };
 
 export const Debris = {
   list: [] as Chunk[],
-  scrapPool: [] as Chunk[], scrapNext: 0, chipPool: [] as Chunk[], chipNext: 0,
+  scrapPool: [] as Chunk[], scrapNext: 0, chipPool: [] as Chunk[], chipNext: 0, rimePool: [] as Chunk[], rimeNext: 0,
 
   add(p: Piece, t: Throw): void {
     this.push({ ...blank, mesh: p.mesh, mat: p.mat, U: p.U, ctr: p.ctr, half: p.half, flat: p.half.x <= p.half.y && p.half.x <= p.half.z ? 0 : p.half.y <= p.half.z ? 1 : 2, lamp: p.U.uLamp.value, pooled: false }, t);
@@ -800,8 +869,8 @@ export const Debris = {
     c.x = _c.x; c.y = _c.y; c.z = _c.z; c.vx = t.vx; c.vy = t.vy; c.vz = t.vz;
     _ax.set(RS(1), RS(1), RS(1)).normalize().multiplyScalar(t.spin); c.wx = _ax.x; c.wy = _ax.y; c.wz = _ax.z;
     c.age = 0; c.life = t.life; c.heat = t.heat ?? 0; c.ice = !!t.ice; c.to = t.to ?? null; c.wait = t.wait ?? 0; c.size = 1; c.base = c.mesh.scale.x; c.acc = 0;
-    c.lit = t.lit ?? 0; c.roll = !!t.roll; c.twitch = t.twitch ?? 0; c.smoke = t.smoke ?? 0; c.bleed = t.bleed ?? null;
-    if (c.U) { c.U.uEdge.value.setRGB(t.edge[0], t.edge[1], t.edge[2]); c.U.uFx.value.set(0, 0, c.ice ? 1 : 0, c.heat); c.U.uBio.value.y = 0; c.U.uBio.value.w = 0; }
+    c.lit = t.lit ?? 0; c.roll = !!t.roll; c.twitch = t.twitch ?? 0; c.smoke = t.smoke ?? 0; c.bleed = t.bleed ?? null; c.fade = t.fade ?? 0.7; c.motes = t.motes ?? null;
+    if (c.U) { c.U.uEdge.value.setRGB(t.edge[0], t.edge[1], t.edge[2]); c.U.uFx.value.set(0, 0, c.ice ? 1 : 0, c.heat); c.U.uBio.value.y = 0; c.U.uBio.value.w = 0; c.U.uScar.value.w = 0; }
     this.list.push(c);
   },
   pool(geos: BufferGeometry[], n: number, bio?: Bio): Chunk[] {
@@ -819,6 +888,14 @@ export const Debris = {
     ], SCRAP_N);
     for (let i = 0; i < n; i++) this.fling(this.scrapPool[this.scrapNext++ % SCRAP_N], x, y, z, vx, vy, vz, spread, heat);
   },
+  /** The same, off a thing of bare iron and brass that stood in the frost: nothing painted, nothing hot, and it goes cold (`edge`). */
+  rivets(x: number, y: number, z: number, n: number, vx: number, vy: number, vz: number, spread: number, edge: readonly [number, number, number]): void {
+    if (!this.rimePool.length) this.rimePool = this.pool([
+      forge().paint([0.5, 0.52, 0.58]).box(0.11, 0.014, 0.08, 0, 0, 0, 0, 0, 0, 0.006).done(), forge().paint([2.2, 1.5, 0.6]).cyl(0.02, 0.02, 0.07, 0, 0, 0, 0, 0, 0, 6).cyl(0.032, 0.032, 0.018, 0, 0.035, 0, 0, 0, 0, 6).done(),
+      forge().paint([1.9, 1.3, 0.55]).ring(0.045, 0.014, 0, 0, 0, 0, 0, 0, 10).done(), forge().paint([0.42, 0.44, 0.5]).box(0.07, 0.018, 0.13, 0, 0, 0, 0, 0, 0, 0.006).done(),
+    ], SCRAP_N);
+    for (let i = 0; i < n; i++) this.fling(this.rimePool[this.rimeNext++ % SCRAP_N], x, y, z, vx, vy, vz, spread, 0, edge);
+  },
   /** Small stuff broken off something grown: flakes of shell, a spine. */
   chips(x: number, y: number, z: number, n: number, vx: number, vy: number, vz: number, spread: number, heat = 0): void {
     if (!this.chipPool.length) this.chipPool = this.pool([
@@ -827,11 +904,11 @@ export const Debris = {
     ], CHIP_N, { organ: [0, 0, 0], film: 260 });
     for (let i = 0; i < n; i++) this.fling(this.chipPool[this.chipNext++ % CHIP_N], x, y, z, vx, vy, vz, spread, heat);
   },
-  fling(c: Chunk, x: number, y: number, z: number, vx: number, vy: number, vz: number, spread: number, heat: number): void {
+  fling(c: Chunk, x: number, y: number, z: number, vx: number, vy: number, vz: number, spread: number, heat: number, edge: readonly [number, number, number] = [1, 0.4, 0.08]): void {
     const at = this.list.indexOf(c);
     if (at >= 0) this.list.splice(at, 1);
     c.mesh.visible = true; c.mesh.position.set(x + RS(0.15), y + RS(0.15), z + RS(0.15)); c.mesh.quaternion.set(RS(1), RS(1), RS(1), RS(1)).normalize(); c.mesh.scale.setScalar(R(0.8, 1.5));
-    this.push(c, { vx: vx * R(0.4, 1) + RS(spread), vy: vy * R(0.5, 1.2) + R(spread * 0.6), vz: vz * R(0.4, 1) + RS(spread), spin: R(8, 24), life: R(1.6, 2.6), edge: [1, 0.4, 0.08], heat: heat * R(0.6, 1) });
+    this.push(c, { vx: vx * R(0.4, 1) + RS(spread), vy: vy * R(0.5, 1.2) + R(spread * 0.6), vz: vz * R(0.4, 1) + RS(spread), spin: R(8, 24), life: R(1.6, 2.6), edge, heat: heat * R(0.6, 1) });
   },
   drop(i: number): void {
     const c = this.list[i];
@@ -896,7 +973,12 @@ export const Debris = {
         }
         if (c.age < c.smoke && R() < dt * 5) FX.soft.spawn(c.x + RS(0.1), c.y + 0.1, c.z + RS(0.1), RS(0.25), R(0.5, 1.1), RS(0.25), R(0.7, 1.3), R(0.3, 0.6), 0.06, 0.06, 0.07, 0, 1);
         if (c.bleed && c.age < 1.2 && Math.hypot(c.vx, c.vy, c.vz) > 1.5 && R() < dt * 40) FX.add.spawn(c.x, c.y, c.z, c.vx * 0.3 + RS(0.5), c.vy * 0.3 + RS(0.5), c.vz * 0.3 + RS(0.5), R(0.3, 0.6), R(0.04, 0.08), c.bleed[0] * 4, c.bleed[1] * 4, c.bleed[2] * 4, 9, 0.6);
-        gone = sat((c.age - (c.life - 0.7)) / 0.7);
+        gone = sat((c.age - (c.life - c.fade)) / c.fade);
+        // it goes from its edges inward, and what it was goes up from it as sparks of its own colour
+        if (c.motes && gone > 0 && gone < 1) {
+          const big = Math.max(c.half.x, c.half.y, c.half.z) * c.mesh.scale.x, m = c.motes;
+          if (R() < dt * (5 + 22 * Math.min(1, big * 2)) * (1 - gone)) FX.add.spawn(c.x + RS(big * 0.6), c.y + RS(0.08), c.z + RS(big * 0.6), RS(0.3), R(0.5, 1.7), RS(0.3), R(0.45, 1), R(0.03, 0.065), m[0] * 5 + 0.4, m[1] * 5 + 0.4, m[2] * 5 + 0.4, -1.3, 0.6);
+        }
         if (c.age >= c.life || c.y < g - 30) { this.drop(i); continue; }
       }
       const w = Math.hypot(c.wx, c.wy, c.wz);

@@ -26,7 +26,7 @@ const mapMat = new MeshBasicMaterial({ colorWrite: false });
 let mapRT: WebGLRenderTarget | null = null;
 
 /** What all three share. */
-const RU = {
+export const RU = {
   uTime, uPx, uRes,
   uRain: STORM.uRain, uFall: STORM.uFall, uKeyDir: STORM.uKeyDir, uKeyCol: STORM.uKeyCol, uFogCol: STORM.uFogCol, uFlash: STORM.uFlash, uFlashDir: STORM.uFlashDir,
   uPL: VOLU.uPL, uPLc: VOLU.uPLc,
@@ -41,7 +41,7 @@ const RU = {
 
 // What light a drop sends the eye's way. Water throws most of what strikes it onward, a little to every side: so a
 // drop between the eye and a lamp burns, and the same drop with the lamp behind the eye is a grey thread.
-const RAIN_GLSL = /* glsl */ `
+export const RAIN_GLSL = /* glsl */ `
 uniform float uTime, uPx, uRain, uFocus, uApert, uMaxR, uSqueeze; uniform vec2 uRes; uniform vec3 uFall, uKeyDir, uKeyCol, uFogCol, uFlashDir, uOff, uGain; uniform vec4 uFlash;
 uniform vec4 uPL[${POOL_N}]; uniform vec3 uPLc[${POOL_N}];
 uniform highp sampler2D tRainMap; uniform mat4 uRainMat, uRainInv;

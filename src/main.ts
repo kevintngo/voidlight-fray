@@ -19,7 +19,7 @@ import { Post, Q, renderer, scene } from './engine/post/pipeline';
 import { AOU, FXU, GRADEU, OUTU, RESU, SSRU, VOLU } from './engine/post/shaders';
 import { LENS, STORM, uHero, uTime, uViewH } from './engine/uniforms';
 import { CAM, PUNCH, SHAKE, VIEW, applyCamera, camera, worldToScreen } from './engine/view';
-import { Foes, loadFoes } from './foes/foes';
+import { Foes, loadFoes, loadWardens } from './foes/foes';
 import { ABILITIES } from './hero/abilities';
 import { HEROES, Hero, loadHero } from './hero/hero';
 import { Hud } from './ui/hud';
@@ -41,7 +41,7 @@ const progress = (p: number): void => { barEl.style.width = Math.round(p * 100) 
 let hero: Hero | null = null;
 let nav: NavField | null = null;
 let level: Level | null = null;
-/** What the page was asked for: ?level=fray&hero=knight|vesper. With no level the title screen asks who goes in. */
+/** What the page was asked for: ?level=fray&hero=knight|vesper|mira. With no level the title screen asks who goes in. */
 const ASK = new URLSearchParams(location.search);
 const LAST = 'voidlight-fray.last';
 let ready = false;
@@ -61,10 +61,10 @@ function* bootSeq(): Generator<boolean> {
   Post.resize();
   let models = 0, surfaces = 0, heroDone = false, foesDone = false, failed: unknown = null;
   const fail = (e: unknown): void => { failed = e; };
-  // a desk fetches every model there is while the title screen is up; a phone waits to hear which place was picked, and
-  // fetches what that place is built from and nothing else
-  const fetchModels = (only?: string[]): void => { loadAssets(aniso, (p) => { models = p; }, only).catch(fail); };
-  if (!LITE) fetchModels();
+  // nothing is fetched that the place picked is not built from. A desk makes a start while the title screen is up, on
+  // the place that was picked last time; a phone waits to hear
+  let run = 0;
+  const fetchModels = (only?: string[]): void => { const me = ++run; models = 0; loadAssets(aniso, (p) => { if (me === run) models = p; }, only).catch(fail); };
   loadSurfaces(aniso, (p) => { surfaces = p; }).catch(fail);
   loadFoes(aniso).then(() => { foesDone = true; }, fail);
   initGeoms(); FX.init(); Lights.init(scene); VFX.init(); Land.init(); Rubble.init(); makeEnvironment(renderer, scene); yield false;
@@ -78,6 +78,7 @@ function* bootSeq(): Generator<boolean> {
   else {
     let last: { level?: string; hero?: string } = {};
     try { last = JSON.parse(localStorage.getItem(LAST) || '{}') as typeof last; } catch { /* nothing kept */ }
+    if (!LITE) fetchModels((LEVELS[last.level ?? ''] ?? LEVELS.fray).models);
     bootEl.classList.add('wait');
     Title.show(Object.values(LEVELS), Object.values(HEROES), last).then((c) => {
       pick = c; bootEl.classList.remove('wait');
@@ -88,8 +89,10 @@ function* bootSeq(): Generator<boolean> {
   while (!pick) { if (failed) throw failed; progress((models * 0.75 + surfaces * 0.25) * 0.6); yield true; }
   const chosen = pick as { level: string; hero: string };
   const needs = [...LEVELS[chosen.level].models, HEROES[chosen.hero].blade];
-  if (LITE) fetchModels(view ? undefined : needs);
-  while (models < 1 || surfaces < 1 || !foesDone) { if (failed) throw failed; progress((models * 0.75 + surfaces * 0.25) * 0.6); yield true; }
+  fetchModels(view ? undefined : needs);
+  let wardsDone = !LEVELS[chosen.level].wardens;
+  if (!wardsDone) loadWardens(aniso).then(() => { wardsDone = true; }, fail);
+  while (models < 1 || surfaces < 1 || !foesDone || !wardsDone) { if (failed) throw failed; progress((models * 0.75 + surfaces * 0.25) * 0.6); yield true; }
   loadHero(aniso, chosen.hero).then(() => { heroDone = true; }, fail);
   while (!heroDone) { if (failed) throw failed; yield true; }
   initMaterials(); yield false;
@@ -103,6 +106,7 @@ function* bootSeq(): Generator<boolean> {
   const field = nav;
   Rubble.ground((x, z) => field.height(x, z));
   hero = new Hero();
+  hero.souls = Input.souls = !!level.souls;
   const s = step.value.start;
   hero.place(s.x, s.z, s.yaw, nav.height(s.x, s.z));
   Input.yaw = CAM.yaw = s.yaw; Input.pitch = CAM.pitch = 0.16; CAM.x = hero.x; CAM.y = hero.y + EYE; CAM.z = hero.z; CAM.arm = Input.dist;
@@ -175,7 +179,7 @@ function updateCamera(raw: number): void {
   worldToScreen(h.x, h.y + h.lift + 1, h.z, _v);
   // the lens is focused on the knight, and stands wider open the nearer it is brought to them
   Post.focusZ = damp(Post.focusZ, Math.max(1, _v.z), 12, raw);
-  LENS.uApert.value = damp(LENS.uApert.value, lerp(0.034, 0.02, clamp((CAM.arm - 2) / 4, 0, 1)), 4, raw);
+  LENS.uApert.value = damp(LENS.uApert.value, lerp(0.034, 0.02, clamp((CAM.arm - 2) / 4, 0, 1)) * LENS.gain, 4, raw);
   uHero.value.set(_v.x, _v.y, _v.z, 0.13); uViewH.value = CAM.h;
   FXU.uKnight.value.set(h.x, h.y + h.lift, h.z, 0);
 }
@@ -197,7 +201,7 @@ function tick(raw: number): void {
   Storm.update(dt); Rain.update(dt, hero!.y);
   if (Sound.ready && !Weather.on) Weather.start();
   Weather.update(STORM.uRain.value, Storm.gust);
-  updateLods(CAM.pos.x, CAM.pos.y, CAM.pos.z);
+  updateLods(CAM.pos.x, CAM.pos.y, CAM.pos.z, [0.6, 0.72, 0.85, 1, 1][Math.min(Q.level, 4)]);
   Lights.update(dt, CAM.x, CAM.y, CAM.z);
   FX.update(dt, CAM.x, CAM.y - EYE, CAM.z);
 }

@@ -27,6 +27,11 @@ export const Storm = {
   glow: new Color(0.3, 0.38, 0.6),
   /** what the rest of the sky gives: the hemisphere's strength, and how much of itself the sky lends to what mirrors it */
   hemiI: 0.42, env: 0.5,
+  hemiSky: new Color(0.3, 0.36, 0.5), hemiGround: new Color(0.09, 0.085, 0.09),
+  /** how wet everything is, 0..1 (a place under snow is dry: 0) */
+  wet: 1,
+  /** what falls is snow: it comes down slowly and the wind has its way with it, and no rain comes with a squall */
+  snow: false,
   /** the wind's bearing (rad) and how hard it blows now */
   bearing: 0.96, gust: 1,
   /** how hard it rains with no squall on it, 0..1: barely. The ground is wet through and the air is clear; a few
@@ -46,8 +51,8 @@ export const Storm = {
     this.t = 0; this.next = R(5, 9); this.pulses.length = 0; this.flash = 0;
     STORM.uKeyDir.value.copy(this.key); STORM.uKeyCol.value.copy(this.airKey); STORM.uFogCol.value.copy(this.fog); STORM.uSkyGlow.value.copy(this.glow);
     // (the rain is as it will be from the first frame: it does not open on a downpour and thin out)
-    STORM.uWet.value = 1; STORM.uRain.value = this.base;
-    Lights.hemi.color.setRGB(0.3, 0.36, 0.5); Lights.hemi.groundColor.setRGB(0.09, 0.085, 0.09);
+    STORM.uWet.value = this.wet; STORM.uRain.value = this.base;
+    Lights.hemi.color.copy(this.hemiSky); Lights.hemi.groundColor.copy(this.hemiGround);
     this.update(0);
   },
 
@@ -77,12 +82,13 @@ export const Storm = {
     STORM.uCloud.value.x += wx * w * 0.017 * dt; STORM.uCloud.value.y += wz * w * 0.017 * dt;
     // ---- rain: squalls walk through, a gust drives it harder, and a storm the knight has called thickens it
     SQUALL.rain = Math.max(0, SQUALL.rain - dt * 0.7);
-    const want = clamp(this.base * (1 + 0.5 * (vnoise(t * 0.06, 9.3) - 0.5) * 2 + 0.35 * (w - 1)) + 0.4 * SQUALL.rain, 0, 1.4);
+    const want = this.snow ? 0 : clamp(this.base * (1 + 0.5 * (vnoise(t * 0.06, 9.3) - 0.5) * 2 + 0.35 * (w - 1)) + 0.4 * SQUALL.rain, 0, 1.4);
     STORM.uRain.value = damp(STORM.uRain.value, want, 1.2, dt);
     const f = STORM.uFall.value;
     // (a thin rain is small drops, and small drops fall slowly)
     const heavy = clamp(STORM.uRain.value * 1.4, 0, 1);
-    f.set(damp(f.x, wx * w * (1.6 + 1.1 * heavy), 2.5, dt), -(6.6 + 2.8 * heavy), damp(f.z, wz * w * (1.6 + 1.1 * heavy), 2.5, dt));
+    if (this.snow) f.set(damp(f.x, wx * w * 0.85, 1.2, dt), -1.25, damp(f.z, wz * w * 0.85, 1.2, dt));
+    else f.set(damp(f.x, wx * w * (1.6 + 1.1 * heavy), 2.5, dt), -(6.6 + 2.8 * heavy), damp(f.z, wz * w * (1.6 + 1.1 * heavy), 2.5, dt));
 
     // ---- lightning
     if (!this.calm && t > this.next && dt > 0) { this.strike(); this.next = t + R(9, 22) * (1.25 - 0.4 * clamp(STORM.uRain.value, 0, 1)); }

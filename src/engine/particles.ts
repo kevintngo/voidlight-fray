@@ -207,7 +207,9 @@ export const FX = {
     for (const e of this.emitters) {
       if (e.off || dist2(e.x, e.z, cx, cz) > 34 * 34) continue;
       switch (e.type) {
-        case 'ember': e.acc += e.rate * dt * this.part; while (e.acc > 1) { e.acc--; A.spawn(e.x + RS(0.12), e.y, e.z + RS(0.12), RS(0.3), R(0.5, 1.6), RS(0.3), R(0.9, 2.4), R(0.04, 0.09), e.r, e.g, e.b, -0.5, 0.5); } break;
+        // sparks off a fire: most go up a little way and out; one in five is carried high, and cools to red as it goes
+        case 'ember': e.acc += e.rate * dt * this.part; while (e.acc > 1) { e.acc--; const hi = R() < 0.2, sp = Math.max(0.12, e.rad * 0.55), k = R(0.5, 1.3);
+          A.spawn(e.x + RS(sp), e.y + R(-0.15, 0.1), e.z + RS(sp), RS(0.45), hi ? R(1.6, 3.4) : R(0.5, 1.7), RS(0.45), hi ? R(2.2, 4.2) : R(0.8, 2.2), hi ? R(0.03, 0.055) : R(0.035, 0.085), e.r * k, e.g * k, e.b * k, hi ? -0.7 : -0.4, hi ? 0.35 : 0.6, -1000, 0.85); } break;
         case 'drip': e.t -= dt; if (e.t <= 0) { e.t = R(0.5, 2.5); A.spawn(e.x, e.y, e.z, 0, 0, 0, 0.7, 0.07, e.r, e.g, e.b, 16, 0); } break;
         case 'mote': e.acc += e.rate * dt * this.part; while (e.acc > 1) { e.acc--; A.spawn(e.x + RS(e.rad), e.y + R(1.6), e.z + RS(e.rad), RS(0.15), R(0.1, 0.5), RS(0.15), R(1.5, 3.5), R(0.04, 0.08), e.r, e.g, e.b, 0, 0.3); } break;
         // moths circling a lamp: short-lived points re-drawn along slow orbits

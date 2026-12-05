@@ -5,10 +5,12 @@ import { BackSide, Mesh, PMREMGenerator, Scene, ShaderMaterial, SphereGeometry, 
 import { GLSL_SKY, STORM, uTime } from './uniforms';
 
 export function makeEnvironment(renderer: WebGLRenderer, scene: Scene): void {
+  // (a place with its own sky asks again once it has set it: the old one is let go)
+  scene.environment?.dispose();
   const env = new Scene();
   env.add(new Mesh(new SphereGeometry(10, 32, 16), new ShaderMaterial({
     side: BackSide,
-    uniforms: { uTime, uCloud: STORM.uCloud, uKeyDir: STORM.uKeyDir, uSkyGlow: STORM.uSkyGlow, uFogCol: STORM.uFogCol, uFlash: { value: new Vector4() }, uFlashDir: STORM.uFlashDir },
+    uniforms: { uTime, uCloud: STORM.uCloud, uKeyDir: STORM.uKeyDir, uSkyGlow: STORM.uSkyGlow, uFogCol: STORM.uFogCol, uFlash: { value: new Vector4() }, uFlashDir: STORM.uFlashDir, uSky: STORM.uSky, tMoon: STORM.tMoon, tNeb: STORM.tNeb },
     vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position, 1.); }',
     fragmentShader: /* glsl */ `uniform float uTime; varying vec3 vD;
       ${GLSL_SKY}

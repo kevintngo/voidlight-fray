@@ -80,6 +80,16 @@ export function veilBlend<T extends Blendable>(m: T): T {
   const RE = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
   if (!ShaderChunk.lights_fragment_begin.includes(RE)) throw new Error('three.js has changed its light loop: see materials.ts');
   ShaderChunk.lights_fragment_begin = ShaderChunk.lights_fragment_begin.replace(RE, 'if ( directLight.visible ) { ' + RE + ' }');
+  // three.js takes five taps of a shadow and turns them by a noise that differs from pixel to pixel. On anything half in
+  // shade the noise is seen, as a weave lying over the surface; and under a low moon every rough thing is half in shade
+  // all over. Nine taps that stay where they are instead, a texel apart and weighted to the middle: each is the card's
+  // own two-by-two compare, so between them they leave no step and no grain.
+  const sp = ShaderChunk.shadowmap_pars_fragment, s0 = sp.indexOf('float phi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;'), s1 = sp.indexOf(') * 0.2;', s0);
+  if (s0 < 0 || s1 < 0) throw new Error('three.js has changed its shadow filter: see materials.ts');
+  ShaderChunk.shadowmap_pars_fragment = sp.slice(0, s0) + /* glsl */ `vec2 vdS = radius/2.6; shadow = 0.;
+				for (int vy = -1; vy <= 1; vy++) for (int vx = -1; vx <= 1; vx++)
+					shadow += texture( shadowMap, vec3( shadowCoord.xy + vec2( float( vx ), float( vy ) )*vdS, shadowCoord.z ) )*float( ( 2 - abs( vx ) )*( 2 - abs( vy ) ) );
+				shadow *= .0625;` + sp.slice(s1 + ') * 0.2;'.length);
 }
 
 // ---- the scene's second colour buffer (see post/pipeline.ts)
@@ -131,7 +141,23 @@ export interface Patch {
   fsEnd?: string;
   /** after the lights are summed: may scale reflectedLight.*, and vdRefl (the share of the sky's mirror left to the reflection pass). vdKey is how much of the key reached here (1 lit, 0 in its shadow) */
   fsLight?: string;
+  /** after the vertex is projected: may change gl_Position (what is too far for the depth buffer puts itself behind everything here) */
+  vsEnd?: string;
+  /** this surface does its own weather: the place's patch leaves its snow off it (VD_OWN is defined) */
+  own?: boolean;
 }
+
+/**
+ * The place's own patch: laid last over every patched surface, whatever else is on it. A place that has a roof, or
+ * snow, says so once here and every wall, prop and body in it knows. In the shader VD_BODY is defined on a body and
+ * VD_OWN on a surface that does its own weather.
+ */
+export const World = {
+  patch: null as Patch | null,
+  /** every patched material there is (they are few, and none is ever let go) */
+  all: new Set<Material>(),
+  set(p: Patch | null): void { if (p === this.patch) return; this.patch = p; for (const m of this.all) m.needsUpdate = true; },
+};
 
 const BAYER = /* glsl */ `
 float vdBayer2(vec2 a){ a = floor(a); return fract(a.x/2. + a.y*a.y*.75); }
@@ -252,10 +278,12 @@ const G_WRITE = /* glsl */ `
 /** Layer patches onto a standard (or basic) material. Patches compose in order. */
 export function patch<T extends Material>(m: T, ...patches: Patch[]): T {
   const prev = (m.userData.patches as Patch[] | undefined) ?? [];
-  const all = prev.concat(patches);
-  m.userData.patches = all;
-  m.customProgramCacheKey = () => all.map((p) => p.key).join('+') + (m.transparent ? '|t' : '|o');
+  const own = prev.concat(patches);
+  m.userData.patches = own;
+  World.all.add(m);
+  m.customProgramCacheKey = () => own.map((p) => p.key).join('+') + (World.patch ? '+' + World.patch.key : '') + (m.transparent ? '|t' : '|o');
   m.onBeforeCompile = (shader) => {
+    const all = World.patch ? own.concat(World.patch) : own;
     for (const p of all) if (p.uniforms) Object.assign(shader.uniforms, p.uniforms);
     shader.uniforms.uTime = uTime; shader.uniforms.uWet = STORM.uWet; shader.uniforms.uRain = STORM.uRain; shader.uniforms.uPx = uPx; shader.uniforms.uSpark = uSpark; shader.uniforms.tNoise = uNoise; shader.uniforms.uStormFlash = STORM.uFlash;
     const join = (f: (p: Patch) => string | undefined): string => all.map(f).filter(Boolean).join('\n');
@@ -270,10 +298,10 @@ export function patch<T extends Material>(m: T, ...patches: Patch[]): T {
         #ifdef USE_INSTANCING
           vdW = instanceMatrix*vdW;
         #endif
-          vWPos = (modelMatrix*vdW).xyz; }`,
+          vWPos = (modelMatrix*vdW).xyz; }\n` + join((p) => p.vsEnd),
       );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + G_OUT + 'varying vec3 vWPos; uniform float uTime;\n' + GLSL_NOISE_TEX + BAYER + WET_PARS + GLINT_PARS + GLSL_RIPPLE + join((p) => p.fsPars))
+      .replace('#include <common>', '#include <common>\n' + (body ? '#define VD_BODY\n' : '') + (all.some((p) => p.own) ? '#define VD_OWN\n' : '') + G_OUT + 'varying vec3 vWPos; uniform float uTime;\n' + GLSL_NOISE_TEX + BAYER + WET_PARS + GLINT_PARS + GLSL_RIPPLE + join((p) => p.fsPars))
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + join((p) => p.fsAlbedo))
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n' + ORM_METAL + join((p) => p.fsSurface) + '\n' + wetSurface(wet, body))
       .replace('#include <lights_fragment_begin>', LIGHTS_KEY)

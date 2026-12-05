@@ -8,13 +8,23 @@ import { Vector3 } from 'three';
 import { CAM, screenRay } from '../engine/view';
 import type { Hero, HeroIntent } from '../hero/hero';
 import type { NavField } from '../world/nav';
-import { clamp } from './math';
+import { angDamp, clamp, damp } from './math';
 
 const KEYMAP: Record<string, string> = {
   KeyW: 'u', ArrowUp: 'u', KeyS: 'd', ArrowDown: 'd', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r',
   Space: 'jump', KeyJ: 'atk',
   // the six spell slots (loadout.ts names the same keys for the HUD)
   KeyQ: 'c1', Digit1: 'c1', KeyE: 'c2', Digit2: 'c2', KeyR: 'c3', Digit3: 'c3', KeyF: 'c4', Digit4: 'c4', KeyC: 'c5', Digit5: 'c5', KeyV: 'c6', Digit6: 'c6',
+};
+/**
+ * Soulslike play (a place may ask for it: Level.souls), after Evensong's hands. The mouse is the eye's (the pointer is
+ * put away at the first click); the left button is a light blow and, with Shift, a heavy one (held, it gathers); the
+ * right button is the guard; the middle one, Q or Tab the lock. Space is the dodge: tapped a roll (with no way pushed,
+ * a step back), held a sprint. F jumps. E is the heavy blow too, C the guard, J a light blow.
+ */
+const SOULMAP: Record<string, string> = {
+  KeyW: 'u', ArrowUp: 'u', KeyS: 'd', ArrowDown: 'd', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r',
+  Space: 'roll', KeyF: 'jump', KeyJ: 'atk', KeyE: 'heavy', KeyC: 'guard', KeyQ: 'lock', Tab: 'lock', ShiftLeft: 'shift', ShiftRight: 'shift',
 };
 const _p = new Vector3(), _r = new Vector3();
 /** How far the eye turns for a pixel of mouse, and how far up and down it may look (rad; down is positive). */
@@ -59,21 +69,43 @@ export const Input = {
   /** touch: the aim that goes with `castSlot` (the way, and the spot); taken with it at the next poll */
   castAim: null as { yaw: number; x: number; z: number } | null,
   el: null as HTMLElement | null,
+  /** soulslike play: the hands are Evensong's (SOULMAP), and there are no spells to cast */
+  souls: false,
+  /** soulslike: what a thumb or a button on the interface holds down (roll, heavy, guard, jump) */
+  held: Object.create(null) as Record<string, boolean>,
+  /** soulslike: the left button is down as a heavy blow (Shift was held when it went down); what each button was at the last poll */
+  lmbHeavy: false, was: Object.create(null) as Record<string, boolean>,
+  /** soulslike: the eye is held on someone (the hero's lock), and the mouse does not turn it */
+  fixed: false,
+  /** the pointer cannot be put away here (it was asked for and refused): clicks act at once, and a drag turns the eye */
+  noGrab: false, everGrabbed: false,
+  /** soulslike: told when the pointer comes back by itself (Esc, or the window left) while the game is being played */
+  onDrop: null as (() => void) | null,
 
   init(el: HTMLElement): void {
     this.el = el;
     window.addEventListener('keydown', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const k = KEYMAP[e.code];
-      if (k) { this.keys[k] = true; this.tap[k] = true; e.preventDefault(); }
+      const k = (this.souls ? SOULMAP : KEYMAP)[e.code];
+      // (a key held down says so again and again: in soulslike play only the first is a press)
+      if (k) { this.keys[k] = true; if (!this.souls || !e.repeat) this.tap[k] = true; e.preventDefault(); }
     });
-    window.addEventListener('keyup', (e) => { const k = KEYMAP[e.code]; if (k) this.keys[k] = false; });
+    window.addEventListener('keyup', (e) => { const k = (this.souls ? SOULMAP : KEYMAP)[e.code]; if (k) this.keys[k] = false; });
     window.addEventListener('blur', () => { for (const k in this.keys) this.keys[k] = false; this.lmb = this.rmb = false; this.release(); });
     // (a finger is not the pointer: ui/touch.ts has the glass)
     const finger = (e: PointerEvent): boolean => e.pointerType === 'touch';
     const where = (e: PointerEvent): void => { const r = el.getBoundingClientRect(); if (r.width > 0 && r.height > 0) { this.cu = clamp((e.clientX - r.left) / r.width, 0, 1); this.cv = clamp(1 - (e.clientY - r.top) / r.height, 0, 1); } };
     el.addEventListener('pointerdown', (e) => {
       if (finger(e) || this.locked) return;
+      if (this.souls) {
+        // the first click puts the pointer away, and is nothing else
+        if (!this.grabbed && !this.noGrab && 'requestPointerLock' in el) { this.grab(); e.preventDefault(); return; }
+        if (e.button === 0) { this.lmb = true; this.lmbHeavy = !!this.keys.shift; this.tap[this.lmbHeavy ? 'heavy' : 'atk'] = true; }
+        else if (e.button === 2) this.rmb = true;
+        else if (e.button === 1) { this.tap.lock = true; e.preventDefault(); }
+        if (!this.grabbed) try { el.setPointerCapture(e.pointerId); } catch { /* gone already */ }
+        return;
+      }
       if (e.button === 2) {
         // the camera's button: the pointer is put away while it is held (where that is not allowed, the drag still turns the eye)
         this.rmb = true; this.grab(); try { el.setPointerCapture(e.pointerId); } catch { /* gone already */ }
@@ -81,13 +113,22 @@ export const Input = {
     });
     window.addEventListener('pointerup', (e) => {
       if (finger(e)) return;
+      if (this.souls) { if (e.button === 0) this.lmb = this.lmbHeavy = false; else if (e.button === 2) this.rmb = false; return; }
       if (e.button === 0) this.lmb = false; else if (e.button === 2) { this.rmb = false; this.release(); }
     });
     window.addEventListener('pointermove', (e) => {
       if (finger(e)) return;
+      if (this.souls) { if ((this.grabbed || ((this.lmb || this.rmb) && this.noGrab)) && !this.locked && !this.fixed) this.turn(e.movementX * TURN, e.movementY * TURN); return; }
       if (this.rmb) { if (!this.locked) this.turn(e.movementX * TURN, e.movementY * TURN); } else if (!this.grabbed) where(e);
     });
-    document.addEventListener('pointerlockchange', () => { this.grabbed = document.pointerLockElement === el; });
+    document.addEventListener('pointerlockchange', () => {
+      const had = this.grabbed;
+      this.grabbed = document.pointerLockElement === el;
+      if (this.grabbed) this.everGrabbed = true;
+      if (this.souls && had && !this.grabbed) { this.lmb = this.rmb = this.lmbHeavy = false; if (!this.locked) this.onDrop?.(); }
+    });
+    // (refused before it was ever given: this page may not have it. Refused later: only this once, e.g. too soon after Esc)
+    document.addEventListener('pointerlockerror', () => { if (!this.everGrabbed) this.noGrab = true; });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     el.addEventListener('wheel', (e) => { e.preventDefault(); this.dist = clamp(this.dist * Math.exp(e.deltaY * 0.0011), DIST_MIN, DIST_MAX); }, { passive: false });
   },
@@ -101,6 +142,7 @@ export const Input = {
   release(): void { if (document.pointerLockElement) document.exitPointerLock(); },
   /** Turn the eye by so much (rad): right, and down. */
   turn(dyaw: number, dpitch: number): void {
+    if (this.souls && this.fixed) return;          // (held on someone: the lock has the eye)
     this.yaw -= dyaw; this.pitch = clamp(this.pitch + dpitch, PITCH_MIN, PITCH_MAX);
   },
   /**
@@ -148,7 +190,51 @@ export const Input = {
     }
     return best;
   },
+  /** Soulslike play: what the hands ask for this frame. There is no pointing: the hero's own lock and the stick aim a blow. */
+  pollSouls(dt: number, hero: Hero): HeroIntent {
+    const K = this.keys, T = this.tap, I = this.I, H = this.held, W = this.was;
+    let sx = (K.r || T.r ? 1 : 0) - (K.l || T.l ? 1 : 0) + this.stickX, sy = (K.u || T.u ? 1 : 0) - (K.d || T.d ? 1 : 0) + this.stickY;
+    let roll = !!K.roll || !!H.roll, jump = !!K.jump || !!H.jump, guard = !!K.guard || this.rmb || !!H.guard, lock = false;
+    let heavy = !!K.heavy || (this.lmb && this.lmbHeavy) || !!H.heavy, atk = !!K.atk || (this.lmb && !this.lmbHeavy);
+    const tAtk = !!T.atk, tHeavy = !!T.heavy, tRoll = !!T.roll, tJump = !!T.jump, tLock = !!T.lock;
+    for (const k in T) T[k] = false;
+    const L = hero.lock, pads = navigator.getGamepads ? navigator.getGamepads() : null;
+    this.fixed = !!L;
+    // a pad, as Evensong has it: RB a light blow, RT a heavy one, LB the guard, B the dodge, A the jump, the right stick pressed the lock
+    if (pads) for (const p of pads) {
+      if (!p || !p.connected) continue;
+      const ax = p.axes[0] || 0, ay = p.axes[1] || 0, lx = p.axes[2] || 0, ly = p.axes[3] || 0, B = p.buttons;
+      if (Math.hypot(ax, ay) > 0.2) { sx += ax; sy -= ay; }
+      if (Math.hypot(lx, ly) > 0.14 && !this.locked && !L) this.turn(lx * Math.abs(lx) * 3.4 * dt, ly * Math.abs(ly) * 2.2 * dt);
+      if (B[0]?.pressed) jump = true;
+      if (B[1]?.pressed) roll = true;
+      if (B[5]?.pressed || B[2]?.pressed) atk = true;
+      if (B[7]?.pressed || B[3]?.pressed) heavy = true;
+      if (B[4]?.pressed || B[6]?.pressed) guard = true;
+      if (B[11]?.pressed) lock = true;
+    }
+    const down = (k: string, now: boolean, tap: boolean): boolean => { const hit = (now && !W[k]) || (tap && !now); W[k] = now; return hit; };
+    I.attack = down('atk', atk, tAtk) || this.strike; I.heavy = down('heavy', heavy, tHeavy); I.roll = down('roll', roll, tRoll);
+    I.jump = down('jump', jump, tJump); I.lock = down('lock', lock, false) || tLock;
+    I.rollHeld = roll; I.heavyHeld = heavy; I.guard = guard; I.hold = jump;
+    I.face = null; I.aim = null; I.cast = 0;
+    if (this.locked) { I.mx = I.mz = 0; I.attack = I.heavy = I.roll = I.jump = I.lock = false; I.rollHeld = I.heavyHeld = I.guard = false; I.hold = false; this.lmb = this.rmb = this.lmbHeavy = false; return I; }
+    // the eye: held on whoever the lock is on (from behind the hero, a little above), or coming round behind them when
+    // the lock was asked for with no one there to hold
+    if (L) {
+      const dx = L.x - hero.x, dz = L.z - hero.z, d = Math.hypot(dx, dz), top = L.y + (L.def?.height ?? 2) * 0.6;
+      this.yaw = angDamp(this.yaw, Math.atan2(dx, dz), 3 + Math.min(d, 8) * 0.6, dt);
+      this.pitch = damp(this.pitch, clamp(0.3 - d * 0.012 - Math.atan2(top - (hero.y + 1.5), Math.max(d, 2.5)) * 0.55, -0.35, 0.6), 4, dt);
+    } else if (hero.behind > 0) { this.yaw = angDamp(this.yaw, hero.yaw, 14, dt); this.pitch = damp(this.pitch, 0.16, 10, dt); }
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), rx = -fz, rz = fx;
+    if (sx !== 0 || sy !== 0) {
+      const l = Math.hypot(sx, sy) || 1, nx = sx / Math.max(1, l), ny = sy / Math.max(1, l);
+      I.mx = rx * nx + fx * ny; I.mz = rz * nx + fz * ny;
+    } else { I.mx = 0; I.mz = 0; }
+    return I;
+  },
   poll(dt: number, hero: Hero, nav: NavField): HeroIntent {
+    if (this.souls) return this.pollSouls(dt, hero);
     const K = this.keys, T = this.tap, I = this.I;
     let sx = (K.r || T.r ? 1 : 0) - (K.l || T.l ? 1 : 0) + this.stickX, sy = (K.u || T.u ? 1 : 0) - (K.d || T.d ? 1 : 0) + this.stickY;
     let jump = !!(K.jump || T.jump), atk = !!(K.atk || T.atk) || this.lmb, pad = false;

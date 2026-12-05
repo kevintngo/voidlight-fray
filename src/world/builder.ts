@@ -27,6 +27,8 @@ export interface PutOpts {
   lit?: number;
   /** no dirt under it */
   clean?: boolean;
+  /** leaned over: about x, then about z (rad), before it is turned */
+  tilt?: readonly [number, number];
 }
 
 type RGB = readonly [number, number, number];
@@ -40,10 +42,14 @@ interface Habit {
   gain?: number; flick?: number; emit?: [EmitterType, number, number]; moths?: boolean; blink?: number; haze?: number; stain?: 0 | 1 | 2 | 3; reach?: number;
   /** where its light sits when the model's own glow is too faint to find: height as a share of the model's, and whether it is out in front */
   at?: number; fwd?: boolean;
+  /** how strong that one light is (as a painted light's strength: 0.0065 a glimmer, 0.16 a fire) */
+  pow?: number;
 }
 const HABITS: Record<string, Habit> = {
   lantern_post: { gain: 1.25, moths: true, flick: 0.1 },
-  brazier: { gain: 1.3, flick: 0.4, emit: ['ember', 9, 0.2], haze: 0.6, stain: 1 }, cooking_fire: { gain: 1.2, flick: 0.4, emit: ['ember', 7, 0.2], haze: 0.5, stain: 1 },
+  // (a torch's light is its flame's, which stands over the can: hung in the coals it would be a hand from the can's own
+  // rim, and by the square of the distance the torch would be a hundred times as bright as the floor it lights)
+  torch_post: { gain: 1.3, flick: 0.4, emit: ['ember', 8, 0.2], haze: 0.5, stain: 1, at: 1.2, pow: 0.16 }, torch_stand: { gain: 1.2, flick: 0.4, emit: ['ember', 5, 0.13], haze: 0.35, stain: 1, at: 1.3, pow: 0.11 }, great_brazier: { gain: 1.2, flick: 0.4, emit: ['ember', 26, 1.9], haze: 1.5, stain: 1, at: 1.03, pow: 0.3 }, cooking_fire: { gain: 1.2, flick: 0.4, emit: ['ember', 7, 0.2], haze: 0.5, stain: 1 },
   forge: { gain: 1.4, flick: 0.35, emit: ['ember', 10, 0.3], haze: 1, stain: 1 }, candles: { flick: 0.3, gain: 0.5, at: 0.9 }, shrine: { flick: 0.3, gain: 0.8 }, memorial_wall: { flick: 0.3, gain: 0.7, stain: 1, at: 0.2, fwd: true },
   tomb: { flick: 0.4 }, cryopod_row: { flick: 0.5, at: 0.45, fwd: true }, barnacle_hut: { at: 0.45, fwd: true }, workbench: { gain: 0.5, at: 0.95 }, planter: { gain: 0.5, at: 0.9, stain: 0 }, table_set: { flick: 0.25, gain: 0.7 }, tarp_shelter: { flick: 0.2, gain: 0.7 }, tent: { flick: 0.2, gain: 0.8 },
   fungus_cluster: { emit: ['mote', 2.2, 1.1], stain: 0, reach: 1.6 }, fungus_shelf: { emit: ['mote', 1.5, 0.8], stain: 0, reach: 1.4 }, fungus_small: { emit: ['mote', 0.8, 0.5], stain: 0, reach: 1.5 },
@@ -73,8 +79,14 @@ export const B = {
   halos: null as Mesh | null,
   haloN: 0,
 
+  /** how much of a light's glow in the air round it a place lets show (1: as made) */
+  glowK: 1,
+
+  /** a placed model closes the ground under its own shape (nav.blockMesh) and not under its outline: for a place whose ground is laid as a field of heights */
+  exact: false,
+
   begin(nav: NavField): void {
-    this.batch = new Batcher(16); this.k = new Kit(this.batch); this.nav = nav;
+    this.batch = new Batcher(16); this.k = new Kit(this.batch); this.nav = nav; this.exact = false; this.glowK = 1;
     scene.add(this.group);
   },
   /** Commit the static batch. */
@@ -93,9 +105,13 @@ export const B = {
   put(id: string, x: number, y: number, z: number, rot = 0, s = 1, o: PutOpts = {}): Object3D {
     const a = ASSETS[id];
     if (!a) throw new Error('unknown model: ' + id);
-    const sy = o.sy ?? s, obj = instance(id, x, y, z, rot, s, sy, s), info = a.info, hb = HABITS[id] ?? {}, c = Math.cos(rot), sn = Math.sin(rot);
+    const sy = o.sy ?? s, obj = instance(id, x, y, z, rot, s, sy, s, o.tilt), info = a.info, hb = HABITS[id] ?? {}, c = Math.cos(rot), sn = Math.sin(rot);
     this.group.add(obj);
-    if (!o.walk) {
+    if (!o.walk && this.exact) {
+      // (the model's own shape, from its plain copy where it has one: what is seen is what stops a body)
+      const kids = (obj as Group).isGroup ? obj.children : [obj];
+      for (const k of a.far ? kids.slice(a.parts.length) : kids) { const g = (k as Mesh).geometry; this.nav.blockMesh(g.attributes.position, g.index, k.matrix.elements); }
+    } else if (!o.walk) {
       const f = o.body ? outline(id, o.body / sy) : info.foot, pad = o.pad ?? 0, pts: [number, number][] = [];
       for (let i = 0; i < f.length; i += 2) {
         const l = Math.hypot(f[i], f[i + 1]) || 1, px = f[i] * s * (1 + pad / (l * s)), pz = f[i + 1] * s * (1 + pad / (l * s));
@@ -108,16 +124,17 @@ export const B = {
     const lit = o.lit ?? 1, kind = GLOWS[info.glow.split('+')[0]];
     if (kind && lit > 0) {
       // a model whose painted glow was too faint to find still gets the one light it was drawn with
-      const L = info.lights.length ? info.lights : [0, info.size[1] * (hb.at ?? 0.6), hb.fwd ? info.size[2] * 0.5 + 0.3 : 0, 0.0065];
+      const L = info.lights.length ? info.lights : [0, info.size[1] * (hb.at ?? 0.6), hb.fwd ? info.size[2] * 0.5 + 0.3 : 0, hb.pow ?? 0.0065];
       const col = kind.c, gain = kind.gain * (hb.gain ?? 1) * lit, made: LightSrc[] = [];
       let top = 0;
       for (let i = 0; i < L.length; i += 4) {
         const wx = x + (L[i] * c + L[i + 2] * sn) * s, wy = y + L[i + 1] * sy, wz = z + (-L[i] * sn + L[i + 2] * c) * s, w = Math.sqrt(L[i + 3]) * s;
         const hs = 0.7 + w * 5;
-        this.haloW(wx, wy, wz, hs, hs, col[0] * 0.16 * gain, col[1] * 0.16 * gain, col[2] * 0.16 * gain);
+        this.haloW(wx, wy, wz, hs, hs, col[0] * 0.16 * gain * this.glowK, col[1] * 0.16 * gain * this.glowK, col[2] * 0.16 * gain * this.glowK);
         if (L[i + 3] < 0.006) continue;
         const src = Lights.add(wx, wy, wz, col[0], col[1], col[2], gain * Math.min(30, 5 + 55 * w), Math.min(11, 3.5 + 15 * w), hb.flick ?? kind.flick);
-        src.glow = Math.min(5, 1.2 + w * 9);
+        // (what has been turned down glows that much less in the air round it, too)
+        src.glow = Math.min(5, 1.2 + w * 9) * Math.min(1, lit) * this.glowK;
         // the strongest light that hangs overhead throws the shadows
         if (wy - y > 2.3 && L[i + 3] > top && info.glow.startsWith('amber')) { top = L[i + 3]; for (const m of made) m.cast = false; src.cast = true; }
         made.push(src);

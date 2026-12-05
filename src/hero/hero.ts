@@ -1,22 +1,25 @@
-// The hero: the Star-Knight, or Vesper (HEROES). The body is a generated model rigged and skinned in Blender
+// The hero: the Star-Knight, Vesper or Mira (HEROES). The body is a generated model rigged and skinned in Blender
 // (tools/blender/rig-knight.py); its joints are axis-aligned at rest, so keyed moves drive them with plain rotations.
 // Standing, walking and running are motion capture carried onto that rig (tools/blender/knight-moves.py), blended by
 // speed and stride; a spell may play a capture of its own through its cast (Ability.mocap).
 // The blows of the great sword are capture too: both hands on the hilt, the off hand held to it by its own arm's reach
 // (the capture was made on other bones than these, and a hand that wanders off a hilt is seen at once).
+// A hero whose rig has fingers closes them on the hilt, and lets the wrist take part of the blade's turn (hands.ts); one
+// whose rig has cloth hanging free has it swung (cloth.ts).
 // The blade is the one light the hero carries.
-import { Group, Matrix4, Quaternion, Vector3, type Bone, type MeshStandardMaterial, type Object3D, type SkinnedMesh, type Texture } from 'three';
+import { BackSide, DoubleSide, Euler, Group, Matrix4, Quaternion, Vector3, type Bone, type MeshStandardMaterial, type Object3D, type SkinnedMesh, type Texture } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { R, RS, TAU, angDamp, clamp, damp, lerp, sat } from '../core/math';
 import { Sound } from '../audio/sound';
 import { Clock } from '../core/clock';
 import { fetchAsset } from '../core/device';
 import { ASSETS, instance } from '../engine/assets';
+import { compressMaps } from '../engine/compress';
 import { Contact } from '../engine/contact';
 import { Lights, type LightSrc } from '../engine/lights';
 import { BODY, patch } from '../engine/materials';
 import { FX, LAMP } from '../engine/particles';
-import { scene } from '../engine/post/pipeline';
+import { renderer, scene } from '../engine/post/pipeline';
 import { GRADEU } from '../engine/post/shaders';
 import { uTime } from '../engine/uniforms';
 import { CAM, SELF_LAYER, SHAKE } from '../engine/view';
@@ -25,6 +28,8 @@ import { aegisStruck, sheenPatch, uSheen } from '../vfx/aegis';
 import { VFX, type Fx } from '../vfx/stage';
 import { ABILITIES, type Ability, type Mocap } from './abilities';
 import { Loadout } from './loadout';
+import { Cloth, type ClothMeta } from './cloth';
+import { Hands } from './hands';
 import { AIR_BLOW, BLOW, CLIPS, blowAt } from './clips';
 import { Trail } from './trail';
 import { C, CARRY, GUARD, NCH, sample, toPose, type Clip } from './pose';
@@ -46,17 +51,58 @@ export interface HeroIntent {
   spell?: string | null;
   /** the spot aimed at, when there is an aim */
   tx: number; tz: number;
+  /**
+   * Soulslike play (Hero.souls). The dodge button: pressed this frame, and held (a tap rolls, held it is a sprint, with
+   * no way pushed it is a step back). A heavy blow: pressed, and held (it gathers while it is). The guard, held. The
+   * lock, pressed.
+   */
+  roll?: boolean; rollHeld?: boolean; heavy?: boolean; heavyHeld?: boolean; guard?: boolean; lock?: boolean;
 }
 
-interface KnightMeta { height: number; joints: Record<string, [number, number, number]> }
+/** Someone a blow or the eye may be held on (the foes' own list is made of these). */
+export interface LockMark { x: number; y: number; z: number; r: number; alive: boolean; awake: boolean; def?: { height: number } }
+
+/**
+ * Soulslike play: every number of feel in one place (after Evensong's, where the reasons are written down). Speeds in
+ * m/s, times in seconds, stamina out of `stamina`.
+ */
+export const SOULS = {
+  stamina: 100, regen: 42, regenGuard: 14, wait: 0.8, waitEmpty: 1.25, sprintDrain: 11,
+  run: 4.7, sprint: 6.6, guardWalk: 2, strafe: 0.87, back: 0.74,
+  /** a press is remembered this long; one made during a roll or a blow, this long; the dodge button held longer than `tap` is a sprint */
+  buffer: 0.35, queue: 0.6, tap: 0.25,
+  light: 14, heavy: 28, jump: 12,
+  /** a heavy blow may be held drawn back this long, and is this much harder for it */
+  hold: 0.9, charged: 0.55,
+  /** the guard turns blows that come from within this angle of the facing (rad); one costs its harm times this in stamina */
+  guardArc: 1.4, guardCost: 0.7,
+  /** how far off someone may be locked on to (m), and how far off the lock lets go */
+  lockAt: 22, lockOff: 28,
+};
+/**
+ * The roll and the step back: captures (the hero's moves file), entered at `c0` and played at `speed`. Seconds into
+ * the capture: from `cancel` a blow or another roll may begin, from `walk` a pushed stick takes over, at `end` it is
+ * over. `safe`: seconds from the press during which nothing lands. `dist`: metres the roll covers over the first
+ * `span` of the capture's own travel; `scale`: how much of the step's own travel is kept.
+ */
+const ROLL = { c0: 0.02, speed: 1.35, slow: 0.45, cost: 22, safe: 0.35, cancel: 0.92, walk: 1.0, end: 1.12, dist: 3.3, span: 0.84 };
+const BACK = { c0: 0.58, speed: 1.75, cost: 12, safe: 0.24, cancel: 1.5, walk: 1.58, end: 1.75, scale: 1.05 };
+
+interface KnightMeta { height: number; joints: Record<string, [number, number, number]>; fingers?: string[]; cloth?: ClothMeta }
 const BASE = import.meta.env.BASE_URL + 'assets/hero/';
+/**
+ * pool: how much of the blade's own light there is (1 as it was made, for a dark wet town). A place sets it: on moonlit
+ * snow the full pool is a lamp held to the ground, and it puts out the hero's own shadow.
+ */
+export const BLADE = { pool: 1 };
 let MODEL: Group | null = null, META: KnightMeta | null = null;
 
-/** The heroes there are to play. `blade` is the model carried; `glow` the colour of its light. */
-export interface HeroKind { id: string; name: string; blurb: string; blade: string; glow: readonly [number, number, number]; metal: number }
+/** The heroes there are to play. `blade` is the model carried (`slim`: cut that much narrower, for a smaller hand); `glow` the colour of its light. */
+export interface HeroKind { id: string; name: string; blurb: string; blade: string; glow: readonly [number, number, number]; metal: number; slim?: number }
 export const HEROES: Record<string, HeroKind> = {
   knight: { id: 'knight', name: 'Star-Knight', blurb: 'The last watch of a dead ship. Gunmetal, and an ember blade.', blade: 'blade', glow: [1, 0.49, 0.16], metal: 0.6 },
   vesper: { id: 'vesper', name: 'Vesper', blurb: 'A duelist out of the reef-stars. Ivory, crimson and gold, and a blade of cold light.', blade: 'sabre', glow: [0.25, 0.78, 1], metal: 0.45 },
+  mira: { id: 'mira', name: 'Mira', blurb: 'A sister of the same watch. The same gunmetal and ragged blue, and a lighter hand on the ember blade.', blade: 'blade', glow: [1, 0.49, 0.16], metal: 0.6, slim: 0.72 },
 };
 let KIND: HeroKind = HEROES.knight;
 
@@ -69,10 +115,12 @@ let MOVES: Record<string, Move> | null = null;
  * Add a move's pose at `u` (0..1 through it) into `out` with weight `w`. A cycle wraps; with `once` the move is played
  * through and held on its last frame. `kxz`, `ky`: how much of the hips' travel to keep.
  */
-function addMove(m: Move, u: number, w: number, out: Float32Array, hip: Float32Array, once = false, kxz = 1, ky = 1): void {
+function addMove(m: Move, u: number, w: number, out: Float32Array, hip: Float32Array, once = false, kxz = 1, ky = 1, part = 0): void {
   if (w <= 0.0005) return;
   const f = once ? clamp(u, 0, 1) * (m.n - 1) : (u - Math.floor(u)) * m.n, i0 = Math.min(m.n - 1, Math.floor(f)), i1 = once ? Math.min(m.n - 1, i0 + 1) : (i0 + 1) % m.n, t = f - i0, q = m.q, a = i0 * NJ * 4, b = i1 * NJ * 4;
   for (let j = 0; j < NJ * 4; j += 4) {
+    // (part 1: the trunk, the head and the arms; part 2: the hips and the legs under them)
+    if (part && (part === 1) !== (j >= 4 && j < 36)) continue;
     const ax = q[a + j], ay = q[a + j + 1], az = q[a + j + 2], aw = q[a + j + 3];
     let bx = q[b + j], by = q[b + j + 1], bz = q[b + j + 2], bw = q[b + j + 3];
     if (ax * bx + ay * by + az * bz + aw * bw < 0) { bx = -bx; by = -by; bz = -bz; bw = -bw; }
@@ -80,7 +128,12 @@ function addMove(m: Move, u: number, w: number, out: Float32Array, hip: Float32A
     const s = out[j] * x + out[j + 1] * y + out[j + 2] * z + out[j + 3] * v < 0 ? -w : w;
     out[j] += x * s; out[j + 1] += y * s; out[j + 2] += z * s; out[j + 3] += v * s;
   }
-  for (let k = 0; k < 3; k++) hip[k] += (m.hip[i0 * 3 + k] + (m.hip[i1 * 3 + k] - m.hip[i0 * 3 + k]) * t) * w * (k === 1 ? ky : kxz);
+  if (part !== 1) for (let k = 0; k < 3; k++) hip[k] += (m.hip[i0 * 3 + k] + (m.hip[i1 * 3 + k] - m.hip[i0 * 3 + k]) * t) * w * (k === 1 ? ky : kxz);
+}
+/** How far the hips of a capture are off their rest, `sec` seconds into it, along one axis (0: x, 1: y, 2: z). */
+function hipAt(m: Move, sec: number, k: number): number {
+  const f = clamp(sec / m.dur, 0, 1) * (m.n - 1), i = Math.min(m.n - 2, Math.floor(f)), t = f - i;
+  return m.hip[i * 3 + k] + (m.hip[i * 3 + 3 + k] - m.hip[i * 3 + k]) * t;
 }
 
 /** Fetch a hero's rigged model and the motion captured for it. */
@@ -94,14 +147,18 @@ export async function loadHero(aniso: number, id = 'knight'): Promise<void> {
   MODEL = gltf.scene; META = meta;
   MOVES = {};
   for (const k in moves.clips) { const c = moves.clips[k]; MOVES[k] = { n: c.n, dur: c.dur, speed: c.speed, q: new Float32Array(c.q), hip: new Float32Array(c.hip) }; }
-  for (const k of ['idle', 'walk', 'run']) if (!MOVES[k]) throw new Error('the hero has no captured ' + k);
+  for (const k of ['idle', 'walk', 'run', 'sprint', 'walkb', 'walkl', 'walkr', 'runb', 'runl', 'runr', 'roll', 'backstep', 'guard']) if (!MOVES[k]) throw new Error('the hero has no captured ' + k);
   MODEL.traverse((o) => {
     const me = o as SkinnedMesh;
     if (!me.isMesh) return;
     me.castShadow = me.receiveShadow = true; me.frustumCulled = false;
     const m = me.material as MeshStandardMaterial;
     m.metalness = KIND.metal; m.envMapIntensity = 0.5;
-    for (const t of [m.map, m.normalMap, m.roughnessMap, m.emissiveMap] as (Texture | null)[]) if (t) { t.anisotropy = aniso; t.needsUpdate = true; }
+    // a made model's cloth is a sheet with one face, and its plates do not all meet: seen from the other side they were
+    // not there, and the snow behind showed through the body in slits. Both faces are drawn (its shadow as before).
+    m.side = DoubleSide; m.shadowSide = BackSide;
+    for (const t of [m.map, m.normalMap, m.roughnessMap, m.emissiveMap] as (Texture | null)[]) if (t && !(t as { isCompressedTexture?: boolean }).isCompressedTexture) { t.anisotropy = aniso; t.needsUpdate = true; }
+    compressMaps(renderer, m);
     if (m.emissiveMap) { m.emissive.setRGB(1, 1, 1); m.emissiveIntensity = 3; }
     // out in the rain like everything else: wet, and edged with the storm's light
     if (!m.userData.patches) patch(m, BODY);
@@ -114,13 +171,28 @@ const _v1 = new Vector3(), _v2 = new Vector3(), _q1 = new Quaternion(), _q0 = ne
 const _S = new Vector3(), _T = new Vector3(), _d = new Vector3(), _n = new Vector3(), _u = new Vector3(), _f = new Vector3(), _rA = new Vector3();
 const _xL = new Vector3(), _yL = new Vector3(), _zL = new Vector3(), _xW = new Vector3(), _yW = new Vector3(), _zW = new Vector3();
 const _mW = new Matrix4(), _mL = new Matrix4(), _qW = new Quaternion(), _qP = new Quaternion();
+const _e = new Euler(), _qX = new Quaternion(), _qB = new Quaternion(), _qG = new Quaternion(), _ax = new Vector3();
+const HILT = new Vector3(0, 0, 1);
 const REST = toPose(GUARD);
 /** A jump: the speed it leaves the ground at (m/s) and what brings it back (m/s2): a little over a metre up, 0.7 s in the air. */
 const JUMP_V = 7.5, GRAV = 21.5;
 /** The captures the blows are cut from (clips.ts). Both hands are on the hilt in each. */
 const BLOW_CAP: Mocap[] = BLOW.map((b) => ({ move: b.move, at: (t: number) => blowAt(b, t), fade: 0.1, two: true }));
+/**
+ * Soulslike play: the roll, the step back, and the guard (the great sword held across the body in both hands, over
+ * legs that go on walking). The roll's and the step's clock is the hero's own `st`, kept in the capture's seconds.
+ */
+const ROLL_CAP: Mocap = { move: 'roll', at: (t) => ROLL.c0 + t, fade: 0.07 };
+const BACK_CAP: Mocap = { move: 'backstep', at: (t) => BACK.c0 + t, fade: 0.07 };
+const GUARD_CAP: Mocap = { move: 'guard', loop: true, at: () => uTime.value, fade: 0.12, two: true, upper: true, blade: () => 1.05 };
+/** What a step of soulslike play asks of the legs: a speed over the ground (x, z) and how hard it is taken up. */
+const _go = [0, 0, 14];
 /** Where on the hilt the off hand closes (the blade's own frame: z runs along it, the sword hand is at 0), and where in a hand its palm is. */
 const GRIP_Z = -0.125, PALM = new Vector3(0, -0.06, 0.02);
+/** A hilt's radius, for fingers to close round (m), and how far closed a hand is that holds one (0: open, 1: a fist). */
+const HILT_R = 0.044, HOLD = 0.6;
+/** How much of the captured stride's arm swing the sword arm takes, and the most a wrist turns toward a blade's line (radians, at 45 degrees off it). */
+const SWING = 0.5, WRIST = 0.55;
 /** The stretch of blade that leaves a trail: from just past the guard to the tip. */
 const EDGE0 = 0.36, EDGE1 = 1.28;
 /** Rain thrown off a swung blade is this colour (the storm's key on water), not the blade's. */
@@ -133,7 +205,31 @@ RATE[C.headX] = RATE[C.headY] = 0.45; RATE[C.aLx] = RATE[C.aLy] = RATE[C.aLz] = 
 export class Hero {
   x = 0; z = 0; y = 0; yaw = 0; vx = 0; vz = 0; r = 0.38;
   okX?: number; okZ?: number;
-  state: 'free' | 'attack' | 'jump' | 'cast' | 'hurt' = 'free';
+  state: 'free' | 'attack' | 'jump' | 'cast' | 'hurt' | 'roll' | 'backstep' = 'free';
+  /**
+   * Soulslike play (a place may ask for it: Level.souls): no spells. A roll, a step back, a sprint, a guard, a light
+   * and a heavy blow, someone the eye is locked on to, and stamina to pay for all of it (SOULS).
+   */
+  souls = false;
+  stamina = SOULS.stamina;
+  /** who the eye and the blade are held on, or null */
+  lock: LockMark | null = null;
+  /** the guard is up; running flat out; someone near means harm (a sprint costs nothing until then) */
+  guard = false; sprint = false; fight = false;
+  /** seconds for which the camera is still to come round behind the hero (the lock asked for with no one to hold) */
+  behind = 0;
+  /** a press came that there was no stamina for: seconds the interface may still say so */
+  refused = 0;
+  /** seconds until stamina comes back; seconds since each button was pressed; seconds the dodge button has been down */
+  private rest = 0; private press = { atk: 9, heavy: 9, roll: 9, jump: 9 }; private rollHeld = 0;
+  /** the roll under way is one for certain (not the start of a sprint); a sprint ran the stamina out */
+  private decided = true; private spent = false;
+  /** a heavy blow is being held drawn back, and for how long it has been; how hard the blow now swung is (1: as it comes) */
+  private charging = false; private charge = 0; private power = 1;
+  /** seconds for which nothing lands (a roll); seconds since the last roll, and since the last sprint */
+  private iframes = 0; private sinceRoll = 9; private sinceSprint = 9;
+  /** the way a blow is to face; the speed a dodge was begun at (kept until it is known to be a roll) */
+  private aimAt = 0; private carry = 0;
   st = 0; atk = 0; queued = false; comboT = 0;
   /** off the ground by a jump (whatever else is being done meanwhile), and how fast it is rising */
   air = false; vy = 0;
@@ -163,6 +259,8 @@ export class Hero {
   /** seconds the Aegis has yet to stand, and the film itself */
   aegis = 0; aegisFx: Fx | null = null;
   ph = 0; move = 0; run = 0; lastStep = 0; speedNow = 0;
+  /** how far the gait has gone over to a sprint (0..1), and to stepping backward, to the left and to the right (held on someone) */
+  private spr = 0; private dB = 0; private dL = 0; private dR = 0;
   /** how far a keyed move has taken the body over from the captured gait (0..1) */
   private cw = 0; private idleT = R(0, 9);
   private mq = new Float32Array(NJ * 4); private mh = new Float32Array(3); private jb: Object3D[] = [];
@@ -178,9 +276,17 @@ export class Hero {
   /** the capture of a sequence now playing, how far it has faded in, and the one it took over from */
   private capCue: Mocap | null = null; private capIn = 1; private capFade = 0.14;
   private wasMove: Move | null = null; private wasU = 0; private wasXZ = 0; private wasY = 1; private capOnce = true; private wasOnce = true; private capOwn = false;
+  /** the capture has the trunk and the arms only (Mocap.upper), and so had the one before it */
+  private capUpper = false; private wasUpper = false;
   /** how far the off hand has closed on the hilt (0..1) */
   private two = 0;
   private trail = new Trail(); private edge = new Vector3(); private edgeSet = false; private bit = false;
+  /** fingers and cloth, where the rig has them; where a hilt lies in each hand; and the free hand as it is now: curl, fan, thumb */
+  private hands: Hands | null = null; private cloth: Cloth | null = null;
+  private palmL = PALM; private hold: Quaternion | null = null;
+  private fc = 0.3; private ff = 0.6; private ft = 0.4; private lx = 0; private lz = 0;
+  /** the line the blade is carried on when nothing is keyed: its pitch below level, and its turn out to the side */
+  private carryX = 0.62; private carryY = CARRY.blY!;
   private bladeLight: LightSrc;
   private fill: LightSrc;
 
@@ -198,10 +304,18 @@ export class Hero {
     this.hipY = b.hips.position.y; this.jb = JOINTS.map((n) => b[n]);
     // the blade rides in the sword hand, grip at the palm
     const blade = new Group(); blade.name = 'blade'; blade.rotation.order = 'YXZ'; blade.position.set(0, -0.06, 0.02);
+    const slim = KIND.slim ?? 1; let mount: Object3D = b.handR;
+    if (META.fingers) {
+      // a hand with fingers holds the hilt where a closed hand would: in the crook of the fingers, across the palm
+      const hands = this.hands = new Hands(b, META), g = hands.grip(1, HILT_R * slim);
+      mount = new Group(); mount.position.copy(g.at); mount.quaternion.copy(g.q); b.handR.add(mount); blade.position.set(0, 0, 0);
+      this.hold = g.q; this.palmL = hands.grip(0, HILT_R * slim).at;
+    }
+    if (META.cloth) this.cloth = new Cloth(b, { joints: J, cloth: META.cloth });
     for (const part of ASSETS[KIND.blade].parts) if (!(part.mat.userData.patches as Array<{ key: string }> | undefined)?.some((q) => q.key === 'sheen')) patch(part.mat, sheenPatch);
     // (the blade stands in the key's light and not in its own: SELF_LAYER)
-    const sword = instance(KIND.blade, 0, 0, 0); sword.traverse((o) => { o.castShadow = true; o.layers.set(SELF_LAYER); });
-    blade.add(sword); b.handR.add(blade); b.blade = blade;
+    const sword = instance(KIND.blade, 0, 0, 0, 0, slim, slim, 1); sword.traverse((o) => { o.castShadow = true; o.layers.set(SELF_LAYER); });
+    blade.add(sword); mount.add(blade); b.blade = blade;
     this.bladeLight = Lights.add(0, 1, 0, KIND.glow[0], KIND.glow[1] * 1.06, KIND.glow[2] * 1.25, 3.4, 5.5, 0.14);
     // it is the brightest thing near the knight, so it is the light that throws shadows: the knight's own away from
     // the blade, and that of whatever comes within its reach (where no showpiece has a better claim: see Lights)
@@ -213,6 +327,7 @@ export class Hero {
   place(x: number, z: number, yaw = 0, y = 0): void {
     this.x = x; this.z = z; this.y = y; this.yaw = yaw; this.vx = this.vz = 0; this.okX = x; this.okZ = z;
     this.root.position.set(x, y, z); this.root.rotation.y = yaw; this.root.updateMatrixWorld(true);
+    this.cloth?.reset();
   }
   // ---------------------------------------------------------------- actions
   private play(c: Clip): void { this.clip = c; this.from.set(this.cur); }
@@ -223,8 +338,8 @@ export class Hero {
   floorAt(x: number, z: number): number | null { return this.nav && this.nav.isGround(x, z) ? this.nav.height(x, z) : null; }
   /** A point given in a joint's own frame, in the world. Joints: the rig's, and 'blade' (z runs along it). */
   at(joint: string, out: Vector3, x = 0, y = 0, z = 0): Vector3 { return this.b[joint].localToWorld(out.set(x, y, z)); }
-  private startAttack(aim: number | null): void {
-    if (this.air) this.atk = AIR_BLOW; else if (this.comboT <= 0 || this.atk >= 2) this.atk = 0; else this.atk++;
+  private startAttack(aim: number | null, blow = -1): void {
+    if (blow >= 0) this.atk = blow; else if (this.air) this.atk = AIR_BLOW; else if (this.comboT <= 0 || this.atk >= 2) this.atk = 0; else this.atk++;
     this.state = 'attack'; this.st = 0; this.queued = false; this.struck = false; this.bit = false; this.clip = null;
     if (aim !== null) this.yaw = aim;
     this.trail.clear(); this.edgeSet = false;
@@ -274,6 +389,12 @@ export class Hero {
   }
   /** While the Aegis stands, how far out nothing can come. */
   get ward(): number { return this.aegis > 0 ? 1.85 : 0; }
+  /** Where the knight's legs are, for whatever they wade through: each ankle, each knee and the hips (x, y, z of each); nothing while the knight is not there. */
+  legs(out: number[]): void {
+    out.length = 0;
+    if (this.hide) return;
+    for (const n of ['footL', 'footR', 'shinL', 'shinR', 'hips']) { const e = this.b[n].matrixWorld.elements; out.push(e[12], e[13], e[14]); }
+  }
   /** What the knight keeps off the ground: each foot, and the body over them. */
   shade(): void {
     if (this.hide) return;
@@ -284,6 +405,17 @@ export class Hero {
   hurt(dmg: number, dx: number, dz: number): boolean {
     if (this.aegis > 0) { aegisStruck(this, dx, dz); return false; }
     if (this.safe || this.hide || this.lift > 0.7) return true;   // not there to be hit
+    if (this.souls && this.guard && this.stamina > 0 && -(dx * Math.sin(this.yaw) + dz * Math.cos(this.yaw)) > Math.cos(SOULS.guardArc)) {
+      // met on the flat of the blade: it rings, he is driven back a little, and it costs him wind and not blood
+      const gx = this.x + Math.sin(this.yaw) * 0.55, gy = this.y + 1.25, gz = this.z + Math.cos(this.yaw) * 0.55, w = clamp(dmg / 20, 0.3, 1.5);
+      this.spend(dmg * SOULS.guardCost); this.vx += dx * (1.6 + 1.6 * w); this.vz += dz * (1.6 + 1.6 * w); this.flare = 2 + 2 * w;
+      Sound.at('aegis_hit', this.x, this.z, 0.8, R(1.25, 1.4)); Clock.hitstop(0.03 + 0.03 * w); SHAKE.add(0.02 * w);
+      FX.sparks(gx, gy, gz, -dx * 0.6, 0.4, -dz * 0.6, 10 + 14 * w, 8, 0.7, this.y, 1);
+      VFX.flash(gx, gy, gz, 1, 0.8, 0.55, 3 + 4 * w, 2.6, 0.12, { pow: 1.6, glow: 0.6 });
+      // (the last of his wind spent on it: the guard is beaten down, and the next blow lands)
+      if (this.stamina > 0) return false;
+      this.guard = false;
+    }
     // how hard: a spinneret's nip is 9, a tenter's lunge 20
     const w = clamp(dmg / 20, 0.3, 1.5), kick = 3.6 + 3.4 * w, cx = this.x - dx * 0.32, cy = this.y + this.lift + 1.15, cz = this.z - dz * 0.32;
     this.vx += dx * kick; this.vz += dz * kick; this.flare = 3 + 3 * w;
@@ -300,6 +432,194 @@ export class Hero {
     if (this.state === 'free') { this.state = 'hurt'; this.st = 0; this.play(CLIPS.flinch); }
     return true;
   }
+  // ---------------------------------------------------------------- soulslike play
+  private spend(cost: number): void {
+    this.stamina = Math.max(0, this.stamina - cost);
+    this.rest = Math.max(this.rest, this.stamina <= 0 ? SOULS.waitEmpty : SOULS.wait);
+  }
+  /** Whoever stands nearest the way (wx, wz) from the hero, within `reach` metres and `cone` of it (cosine). */
+  private nearest(wx: number, wz: number, reach: number, cone: number): LockMark | null {
+    let best: LockMark | null = null, score = Infinity;
+    for (const f of Foes.list as readonly LockMark[]) {
+      if (!f.alive || !f.awake) continue;
+      const dx = f.x - this.x, dz = f.z - this.z, d = Math.hypot(dx, dz), gap = Math.max(0.01, d - f.r);
+      if (gap > reach || Math.abs(f.y - this.y) > 6) continue;
+      const along = d > 0.01 ? (dx * wx + dz * wz) / d : 1;
+      if (along < cone && d > f.r + 1.2) continue;
+      const sc = gap * (2.2 - along);
+      if (sc < score) { score = sc; best = f; }
+    }
+    return best;
+  }
+  /** The lock: let go if it is held; else taken on whoever the eye is nearest to; with no one there, the eye comes round behind. */
+  private toggleLock(): void {
+    if (this.lock) { this.lock = null; return; }
+    const fl = Math.hypot(CAM.fwd.x, CAM.fwd.z) || 1;
+    this.lock = this.nearest(CAM.fwd.x / fl, CAM.fwd.z / fl, SOULS.lockAt, 0.5);
+    if (!this.lock) this.behind = 0.35;
+  }
+  /** Begin whatever was asked for most recently among what this moment allows. `keep`: how long ago a press may be. */
+  private act(I: HeroIntent, roll: boolean, blow: boolean, jump: boolean, keep = SOULS.buffer): boolean {
+    const P = this.press, ok = this.stamina > 0;
+    let best = '', age = keep;
+    if (roll && ok && P.roll < age) { best = 'roll'; age = P.roll; }
+    if (blow && ok && P.atk < age) { best = 'atk'; age = P.atk; }
+    if (blow && ok && P.heavy < age) { best = 'heavy'; age = P.heavy; }
+    // (a jump is never kept longer than a third of a second: a double tap is one jump, not two)
+    if (jump && ok && !this.air && P.jump < Math.min(age, SOULS.buffer)) best = 'jump';
+    if (!best) return false;
+    if (best === 'jump') { P.jump = 9; this.guard = this.sprint = false; this.spend(SOULS.jump); this.startJump(); return true; }
+    if (best === 'roll') return this.startDodge(I);
+    P.atk = P.heavy = 9;
+    this.startBlow(best === 'heavy', I);
+    return true;
+  }
+  /** A light or a heavy blow, by where it comes out of: the air, a sprint, a roll, or the last blow of a chain. */
+  private startBlow(heavy: boolean, I: HeroIntent): void {
+    const fast = this.sprint || this.sinceSprint < 0.25, L = this.lock, ml = Math.hypot(I.mx, I.mz);
+    // light blows go down and back across, over and over; the heavy one is the great round cut the two lead into; out
+    // of a sprint the heavy blow is the leap, and a light one the level cut the run already has the turn for
+    const blow = this.air || (heavy && fast) ? AIR_BLOW : heavy ? 2 : fast || this.sinceRoll < 0.12 ? 1 : this.comboT > 0 && this.atk === 0 ? 1 : 0;
+    // where it goes: at whoever the lock is on; else the way the stick is pushed, drawn on to someone who stands near that line
+    let aim = ml > 0.12 ? Math.atan2(I.mx, I.mz) : this.yaw;
+    if (L) aim = Math.atan2(L.x - this.x, L.z - this.z);
+    else { const f = this.nearest(Math.sin(aim), Math.cos(aim), 4.5, 0.73); if (f) aim = Math.atan2(f.x - this.x, f.z - this.z); }
+    this.guard = this.sprint = false; this.aimAt = aim;
+    this.charging = heavy && blow === 2; this.charge = 0; this.power = 1;
+    this.spend(heavy || blow === AIR_BLOW ? SOULS.heavy : SOULS.light);
+    this.startAttack(null, blow);
+  }
+  /**
+   * The dodge button. With a way pushed the roll starts at once, and nothing lands on it from then; whether it is a
+   * roll (a tap) or the start of a sprint (still held after SOULS.tap) is settled as it goes. With no way pushed: a
+   * step back.
+   */
+  private startDodge(I: HeroIntent): boolean {
+    const ml = Math.hypot(I.mx, I.mz), held = !!I.rollHeld;
+    this.press.roll = 9;
+    // (an old hold is not a tap: it means "sprint", and a sprint needs no start)
+    if (held && this.rollHeld >= SOULS.tap) return false;
+    this.st = 0; this.clip = null; this.guard = this.sprint = false; this.comboT = 0;
+    if (ml <= 0.12) {
+      this.state = 'backstep'; this.iframes = BACK.safe; this.spend(BACK.cost);
+      Sound.at('dash', this.x, this.z, 0.35, R(1.2, 1.35));
+      return true;
+    }
+    this.yaw = Math.atan2(I.mx, I.mz); this.carry = Math.min(Math.hypot(this.vx, this.vz), SOULS.run);
+    this.state = 'roll'; this.iframes = ROLL.safe; this.decided = !held;
+    if (this.decided) this.commitRoll();
+    return true;
+  }
+  private commitRoll(): void {
+    this.decided = true; this.spend(ROLL.cost);
+    Sound.at('dash', this.x, this.z, 0.5, R(0.95, 1.08));
+    FX.dust(this.x, this.y, this.z, 0.5, Math.sin(this.yaw), Math.cos(this.yaw));
+  }
+  /** Leave a roll, a step or a blow for the ground: straight into a run if a way is pushed, with some of the speed kept. */
+  private afoot(carry: number, I: HeroIntent): void {
+    this.state = 'free'; this.st = 0; this.clip = null; this.iframes = 0;
+    if (carry > 0 && Math.hypot(I.mx, I.mz) > 0.12) { this.vx = Math.sin(this.yaw) * carry; this.vz = Math.cos(this.yaw) * carry; }
+  }
+  /** One step of soulslike play: what the state the hero is in lets the buttons and the stick do. Leaves the speed asked of the legs in `_go`. */
+  private soulsStep(dt: number, I: HeroIntent, ml: number): void {
+    const S = SOULS, P = this.press, M = MOVES!, wish = ml > 0.12, wy = wish ? Math.atan2(I.mx, I.mz) : this.yaw;
+    let tvx = 0, tvz = 0, acc = 14;
+    // every press is remembered for a third of a second, so one made during a recovery comes out the moment it can
+    P.atk += dt; P.heavy += dt; P.roll += dt; P.jump += dt;
+    if (I.attack) P.atk = 0; if (I.heavy) P.heavy = 0; if (I.roll) P.roll = 0; if (I.jump) P.jump = 0;
+    if ((I.attack || I.heavy || I.roll || I.jump) && this.stamina <= 0) this.refused = 0.35;
+    this.rollHeld = I.rollHeld ? this.rollHeld + dt : 0;
+    this.iframes -= dt; this.sinceRoll += dt; this.sinceSprint += dt; this.refused -= dt; this.behind -= dt;
+    // someone near who is up and about: from then on a sprint is paid for
+    let fight = false;
+    for (const f of Foes.list as readonly LockMark[]) if (f.alive && f.awake && Math.hypot(f.x - this.x, f.z - this.z) < 30) { fight = true; break; }
+    this.fight = fight;
+    if (I.lock) this.toggleLock();
+    let L = this.lock;
+    if (L && (!L.alive || !L.awake || Math.hypot(L.x - this.x, L.z - this.z) > S.lockOff || !(Foes.list as readonly LockMark[]).includes(L))) L = this.lock = null;
+    const toL = L ? Math.atan2(L.x - this.x, L.z - this.z) : this.yaw;
+    const st = this.state;
+    if (st === 'free' || st === 'hurt') {
+      if (st === 'hurt') { acc = 9; if (this.st >= 0.3) { this.state = 'free'; this.st = 0; this.clip = null; } }
+      else if (this.clip && (this.st >= CLIPS.land.dur || (wish && this.st > 0.09))) this.clip = null;
+      if (this.state === 'free' && !this.act(I, true, true, true)) {
+        if (!I.rollHeld) this.spent = false;
+        const sprint = this.sprint = !!I.rollHeld && this.rollHeld >= S.tap && ml > 0.5 && this.stamina > 0 && !this.spent;
+        const guard = this.guard = !!I.guard && !sprint;
+        if (sprint) { this.sinceSprint = 0; if (fight) { this.stamina = Math.max(0, this.stamina - S.sprintDrain * dt); this.rest = Math.max(this.rest, 0.35); if (this.stamina <= 0) this.spent = true; } }
+        const hold = !!L && !sprint;
+        if (wish) {
+          let sp = (guard ? S.guardWalk : sprint ? S.sprint : S.run) * Math.min(1, ml);
+          // held on someone he keeps his face to them: sideways and backwards are slower than toward them
+          if (hold) { const f = (Math.sin(this.yaw) * I.mx + Math.cos(this.yaw) * I.mz) / ml; sp *= f >= 0 ? lerp(S.strafe, 1, f) : lerp(S.strafe, S.back, -f); }
+          tvx = (I.mx / ml) * sp; tvz = (I.mz / ml) * sp;
+        }
+        if (hold) this.yaw = angDamp(this.yaw, toL, 11, dt); else if (wish) this.yaw = angDamp(this.yaw, wy, guard ? 9 : 14, dt);
+      }
+    } else if (st === 'roll') {
+      // the capture's own clock: `st` is kept in its seconds (and runs slowly while a tap may yet turn out to be a hold)
+      const rate = ROLL.speed * (this.decided ? 1 : ROLL.slow), c1 = ROLL.c0 + (this.st += dt * (rate - 1)), c0 = c1 - dt * rate;
+      if (!this.decided) {
+        if (!I.rollHeld) this.commitRoll();
+        else if (this.rollHeld >= S.tap) {
+          // still held: it was the start of a sprint all along
+          if (wish && this.stamina > 0) { this.afoot(S.run, I); this.sprint = true; this.sinceSprint = 0; } else this.commitRoll();
+        }
+      }
+      if (this.state === 'roll') {
+        // carried by the capture's own travel, cut to the length a roll is to cover; it goes the way it was begun
+        const k = ROLL.dist / (ROLL.span * (hipAt(M.roll, M.roll.dur, 2) - hipAt(M.roll, 0, 2)));
+        // (until it is known to be a roll he keeps the pace he had: a sprint must not begin with a stumble)
+        const v = Math.max(((hipAt(M.roll, c1, 2) - hipAt(M.roll, c0, 2)) * k) / Math.max(dt, 1e-4), this.decided ? 0 : this.carry);
+        tvx = Math.sin(this.yaw) * v; tvz = Math.cos(this.yaw) * v; acc = 90;
+        if (c1 >= ROLL.cancel && this.act(I, true, true, true, S.queue)) this.sinceRoll = 0;
+        else if (c1 >= ROLL.end || (c1 >= ROLL.walk && wish)) { this.sinceRoll = 0; this.afoot(3.6, I); }
+      }
+    } else if (st === 'backstep') {
+      const c1 = BACK.c0 + (this.st += dt * (BACK.speed - 1)), c0 = c1 - dt * BACK.speed;
+      const v = ((hipAt(M.backstep, c1, 2) - hipAt(M.backstep, c0, 2)) * BACK.scale) / Math.max(dt, 1e-4);
+      tvx = Math.sin(this.yaw) * v; tvz = Math.cos(this.yaw) * v; acc = 90;
+      if (L) this.yaw = angDamp(this.yaw, toL, 8, dt);
+      if (c1 >= BACK.cancel && this.act(I, true, true, true, S.queue)) { /* begun */ }
+      else if (c1 >= BACK.end || (c1 >= BACK.walk && wish)) this.afoot(0, I);
+    } else if (st === 'jump') {
+      // in the air he keeps the way he was going, and can be steered a little; a blow there is the falling cut
+      tvx = this.vx; tvz = this.vz; acc = 5;
+      if (wish) { const sp = 4.9 * Math.min(1, ml); tvx = (I.mx / ml) * sp; tvz = (I.mz / ml) * sp; this.yaw = angDamp(this.yaw, L ? toL : wy, 9, dt); }
+      this.act(I, false, true, false);
+    } else if (st === 'attack') {
+      const a = this.atk, B = BLOW[a], T = B.wind + B.rec;
+      // a heavy blow held: it waits drawn back for as long as the button is down, and the blade gathers light for it
+      if (this.charging && this.st >= B.wind * 0.42) {
+        if (I.heavyHeld && this.charge < S.hold) { this.st -= dt; this.charge += dt; this.flare = Math.max(this.flare, 1.5 + 5 * (this.charge / S.hold)); }
+        else { this.charging = false; this.power = 1 + S.charged * sat(this.charge / S.hold); }
+      }
+      const t = this.st, lunge = this.charging ? 0 : t < B.wind * 0.45 ? B.lunge * 0.3 : t < B.wind + 0.05 ? B.lunge : 0;
+      if (this.air) { tvx = this.vx; tvz = this.vz; acc = 3; } else { tvx = Math.sin(this.yaw) * lunge; tvz = Math.cos(this.yaw) * lunge; acc = 26; }
+      // he turns in to the blow, and goes on following whoever he is held on until just before it lands
+      if (t < B.wind * 0.7) this.yaw = angDamp(this.yaw, L ? toL : this.aimAt, 18, dt);
+      if (!this.struck && t >= B.wind - 0.012) {
+        this.struck = true;
+        const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), w = this.power;
+        const landed = Foes.arc(this.x, this.y, this.z, this.yaw, B.from, B.to, this.reach * B.reach + 0.25, { dmg: B.dmg * w, harm: 'steel', push: B.push * w, blade: B.heavy ? 2 : 1 });
+        if (landed) { Clock.hitstop(B.stop * w); VFX.punch(fx, fz, (B.heavy ? 6 : 3.2) * w); }
+        if (B.heavy) SHAKE.add(0.05 * w);
+      }
+      this.comboT = 0.55;
+      if (t > B.wind + B.rec * 0.34) {
+        // the next blow of the chain first; then, a little later, a roll or a jump out of the recovery; then the legs
+        if (this.act(I, false, true, false, S.queue)) { /* begun */ }
+        else if (t > B.wind + B.rec * 0.5 && !this.air && this.act(I, true, false, true, S.queue)) { /* begun */ }
+        else if ((wish || I.guard) && t > B.wind + B.rec * 0.62) this.endAttack();
+      }
+      if (this.state === 'attack' && this.st >= T) this.endAttack();
+    }
+    // wind comes back once nothing has been asked of it for a while (slowly behind a guard)
+    if (this.rest > 0) this.rest -= dt;
+    else if (this.state === 'free' && !(this.sprint && fight)) this.stamina = Math.min(S.stamina, this.stamina + (this.guard ? S.regenGuard : S.regen) * dt);
+    if (this.state !== 'free') { this.guard = false; if (this.state !== 'jump') this.sprint = false; }
+    _go[0] = tvx; _go[1] = tvz; _go[2] = acc;
+  }
   // ---------------------------------------------------------------- per-frame
   update(dt: number, I: HeroIntent, nav: NavField): void {
     this.st += dt; this.comboT -= dt; this.flare = damp(this.flare, 0, 5, dt);
@@ -309,7 +629,8 @@ export class Hero {
     const want = I.spell ?? (I.cast ? Loadout.slots[I.cast - 1] : undefined);
     let tvx = 0, tvz = 0, acc = 14;
     const ml = Math.hypot(I.mx, I.mz);
-    if (this.state === 'free') {
+    if (this.souls) { this.soulsStep(dt, I, ml); tvx = _go[0]; tvz = _go[1]; acc = _go[2]; }
+    else if (this.state === 'free') {
       // (the knees taking a landing are the one keyed move the knight is free in: they give way to the first step taken)
       if (this.clip && (this.st >= CLIPS.land.dur || (ml > 0.05 && this.st > 0.09))) this.clip = null;
       if (ml > 0.05) { const sp = 4.7 * Math.min(1, ml); tvx = (I.mx / ml) * sp; tvz = (I.mz / ml) * sp; this.yaw = angDamp(this.yaw, I.face !== null ? I.face : Math.atan2(I.mx, I.mz), 14, dt); }
@@ -376,6 +697,8 @@ export class Hero {
       this.pitch = angDamp(this.pitch, 0, 14, dt); this.roll = angDamp(this.roll, 0, 14, dt); this.spin = angDamp(this.spin, 0, 14, dt);
       this.zoom = damp(this.zoom, 1, 2.2, dt); this.hide = false; this.safe = false; this.camAt = null;
     }
+    // (a roll goes through what is swung at him for its first third of a second)
+    if (this.souls && this.iframes > 0) this.safe = true;
     this.animate(dt);
   }
   /**
@@ -384,7 +707,7 @@ export class Hero {
    * the arm's own frame be read straight off where its forearm hangs.
    */
   private grip(arm: Object3D, fore: Object3D, hand: Object3D, T: Vector3, pole: Vector3, w: number): void {
-    const a = _rA.copy(fore.position).length(), b = _v2.copy(hand.position).add(PALM).length();
+    const a = _rA.copy(fore.position).length(), b = _v2.copy(hand.position).add(this.palmL).length();
     _rA.divideScalar(a);
     _S.setFromMatrixPosition(arm.matrixWorld);
     const len = _d.subVectors(T, _S).length(), dist = clamp(len, Math.abs(a - b) + 0.03, (a + b) * 0.992);
@@ -406,40 +729,81 @@ export class Hero {
     fore.quaternion.slerp(_q0.setFromAxisAngle(_xL, -Math.acos(uf)), w);
     arm.updateMatrixWorld(true);
   }
+  /** The fingers: the sword hand closed on its hilt; the free hand as what the hero is doing leaves it. */
+  private fingers(dt: number): void {
+    const hands = this.hands; if (!hands) return;
+    const S = this.state, t = uTime.value, run = this.run, m = this.move;
+    // loose at a stand, closing from the little finger; a fist as the pace picks up; thrown open by a spell or a fall
+    let curl = 0.42 + 0.33 * run + 0.025 * Math.sin(t * 0.9), fan = 0.45 - 0.3 * run, thumb = 0.45 + 0.3 * run, k = 9;
+    if (this.air) { curl = 0.2; fan = 1.05; thumb = 0.15; }
+    if (S === 'cast') { curl = 0.07; fan = 1.25; thumb = 0.02; k = 16; }
+    else if (S === 'attack') { curl = 0.72; fan = 0.1; thumb = 0.85; k = 18; }
+    else if (S === 'hurt') { curl = 0.9; fan = 0; thumb = 0.95; k = 26; }
+    const two = this.two;
+    curl = lerp(curl, HOLD, two); fan = lerp(fan, 0.15, two); thumb = lerp(thumb, 0.95, two);
+    this.fc = damp(this.fc, curl, k, dt); this.ff = damp(this.ff, fan, k, dt); this.ft = damp(this.ft, thumb, k, dt);
+    // (an easy hand closes from the little finger; a fist is closed all across)
+    hands.set(0, this.fc, this.ff, this.ft, 0.12 + 0.45 * (1 - run) * (1 - two) * (1 - m * 0.3));
+    hands.set(1, HOLD + (S === 'attack' ? 0.05 : 0), 0.15, 0.95, 0.15);
+  }
   private animate(dt: number): void {
     const b = this.b, t = uTime.value, st = this.st, S = this.state, P = this.tgt, Q = this.cur, M = MOVES!;
-    const sp = S === 'free' ? Math.min(this.speedNow, 6) : 0;
+    const sp = S === 'free' || S === 'roll' ? Math.min(this.speedNow, this.souls ? 7.5 : 6) : 0;
     this.move = damp(this.move, sat(sp / 1.1), 10, dt); this.run = damp(this.run, sat((sp - 1.7) / 2.3), 7, dt);
     const m = this.move, run = this.run;
-    // the captured gait: standing, walking and running, mixed by speed. The two cycles keep one phase (0: the left foot
+    // soulslike play: flat out the run becomes a sprint; held on someone he keeps his face to them, and his legs step
+    // backward or to the side under him
+    const spr = this.spr = damp(this.spr, this.souls ? sat((sp - 5.1) / 1.1) : 0, 7, dt);
+    let tb = 0, tl = 0, tr = 0;
+    if (this.lock && !this.sprint && S === 'free' && sp > 0.4) {
+      const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw), f = this.vx * sy + this.vz * cy, l = this.vx * cy - this.vz * sy, n = Math.hypot(f, l) || 1;
+      tb = Math.max(0, -f / n) ** 2; tl = Math.max(0, l / n) ** 2; tr = Math.max(0, -l / n) ** 2;
+    }
+    const dB = this.dB = damp(this.dB, tb, 10, dt), dL = this.dL = damp(this.dL, tl, 10, dt), dR = this.dR = damp(this.dR, tr, 10, dt), dF = 1 - dB - dL - dR;
+    // the captured gait: standing, walking and running, mixed by speed. The cycles keep one phase (0: the left foot
     // strikes, 0.5: the right), and it advances by the ground covered, so the feet hold the floor at any pace
-    const stride = lerp(M.walk.speed * M.walk.dur, M.run.speed * M.run.dur * 0.86, run);
+    let stride = lerp(M.walk.speed * M.walk.dur, M.run.speed * M.run.dur * 0.86, run);
+    if (spr > 0.001) stride = lerp(stride, M.sprint.speed * M.sprint.dur * 1.1, spr);
+    if (dF < 0.999) stride = dF * stride + dB * lerp(-M.walkb.speed * M.walkb.dur, -M.runb.speed * M.runb.dur, run) + dL * lerp(M.walkl.speed * M.walkl.dur, M.runl.speed * M.runl.dur, run) + dR * lerp(M.walkr.speed * M.walkr.dur, M.runr.speed * M.runr.dur, run);
     this.ph += (sp * dt) / stride; this.idleT += dt;
     const ph = this.ph, mq = this.mq, mh = this.mh;
     mq.fill(0); mh.fill(0);
-    // a capture takes the whole body, sword arm and all: a cast's own, or a blow of the great sword
-    const seq = S === 'cast' ? this.ab?.mocap : S === 'attack' ? BLOW_CAP[this.atk] : undefined;
+    // a capture takes the whole body, sword arm and all: a cast's own, a blow of the great sword, a roll; a guard
+    // takes all but the legs
+    const seq = S === 'cast' ? this.ab?.mocap : S === 'attack' ? BLOW_CAP[this.atk] : S === 'roll' ? ROLL_CAP : S === 'backstep' ? BACK_CAP : this.guard ? GUARD_CAP : undefined;
     let mc: Mocap | null = null;
     if (Array.isArray(seq)) { for (const c of seq) if ((c.from ?? 0) <= st) mc = c; } else if (seq) mc = seq;
     const cap = mc ? M[mc.move] : undefined;
-    const mw = this.mw = cap ? Math.min(1, this.mw + dt * 11) : Math.max(0, this.mw - dt * 7), g = 1 - mw;
-    addMove(M.idle, this.idleT / M.idle.dur, (1 - m) * g, mq, mh); addMove(M.walk, ph, m * (1 - run) * g, mq, mh); addMove(M.run, ph, m * run * g, mq, mh);
+    // (a roll that may yet turn out to be the start of a sprint only leans into it; and he is let up out of one more slowly than out of a blow)
+    const mw = this.mw = cap ? Math.min(S === 'roll' && !this.decided ? Math.max(this.mw, 0.4) : 1, this.mw + dt * 11) : Math.max(0, this.mw - dt * (this.capCue === ROLL_CAP ? 4.5 : 7));
     if (cap && mc) {
       if (mc !== this.capCue) {
         // the next capture of a sequence: the one before plays on underneath while this one fades in
-        if (this.capCue && this.capMove && mw > 0.5) { this.wasMove = this.capMove; this.wasU = this.capU; this.wasXZ = this.capXZ; this.wasY = this.capY; this.wasOnce = this.capOnce; this.capIn = 0; this.capFade = Math.max(0.01, mc.fade ?? 0.14); } else this.capIn = 1;
+        if (this.capCue && this.capMove && mw > 0.5) { this.wasMove = this.capMove; this.wasU = this.capU; this.wasXZ = this.capXZ; this.wasY = this.capY; this.wasOnce = this.capOnce; this.wasUpper = this.capUpper; this.capIn = 0; this.capFade = Math.max(0.01, mc.fade ?? 0.14); } else this.capIn = 1;
         this.capCue = mc;
       }
-      this.capMove = cap; this.capU = (mc.at ? mc.at(st) : st - (mc.from ?? 0)) / cap.dur; this.capXZ = mc.rootXZ ?? 0; this.capY = mc.rootY ?? 1; this.capOnce = !mc.loop; this.capBlade = mc.blade ? mc.blade(st) : MOCAP_BLADE; this.capOwn = !!mc.blade;
+      this.capMove = cap; this.capU = (mc.at ? mc.at(st) : st - (mc.from ?? 0)) / cap.dur; this.capXZ = mc.rootXZ ?? 0; this.capY = mc.rootY ?? 1; this.capOnce = !mc.loop; this.capBlade = mc.blade ? mc.blade(st) : MOCAP_BLADE; this.capOwn = !!mc.blade; this.capUpper = !!mc.upper;
     } else if (mw <= 0) this.capCue = null;
     if (this.capIn < 1) { this.capIn = Math.min(1, this.capIn + dt / this.capFade); if (this.wasMove) this.wasU += dt / this.wasMove.dur; }
-    if (mw > 0 && this.capMove) {
-      const x = this.capIn * this.capIn * (3 - 2 * this.capIn);
-      if (x < 1 && this.wasMove) addMove(this.wasMove, this.wasU, mw * (1 - x), mq, mh, this.wasOnce, this.wasXZ, this.wasY);
-      addMove(this.capMove, this.capU, mw * x, mq, mh, this.capOnce, this.capXZ, this.capY);
+    const on = mw > 0 && !!this.capMove, x = this.capIn * this.capIn * (3 - 2 * this.capIn), was = on && x < 1 && !!this.wasMove;
+    // what is left to the gait: under a capture of the whole body nothing, under a guard the hips and the legs
+    const gU = 1 - mw, gL = 1 - (on ? mw * ((this.capUpper ? 0 : was ? x : 1) + (was && !this.wasUpper ? 1 - x : 0)) : 0);
+    const wI = 1 - m, wW = m * (1 - run), wR = m * run * (1 - spr), wS = m * run * spr, iu = this.idleT / M.idle.dur;
+    if (gL - gU < 0.001 && dF > 0.999) { addMove(M.idle, iu, wI * gU, mq, mh); addMove(M.walk, ph, wW * gU, mq, mh); addMove(M.run, ph, wR * gU, mq, mh); addMove(M.sprint, ph, wS * gU, mq, mh); }
+    else {
+      addMove(M.idle, iu, wI * gU, mq, mh, false, 1, 1, 1); addMove(M.walk, ph, wW * gU, mq, mh, false, 1, 1, 1); addMove(M.run, ph, wR * gU, mq, mh, false, 1, 1, 1); addMove(M.sprint, ph, wS * gU, mq, mh, false, 1, 1, 1);
+      addMove(M.idle, iu, wI * gL, mq, mh, false, 1, 1, 2); addMove(M.walk, ph, wW * dF * gL, mq, mh, false, 1, 1, 2); addMove(M.run, ph, wR * dF * gL, mq, mh, false, 1, 1, 2); addMove(M.sprint, ph, wS * dF * gL, mq, mh, false, 1, 1, 2);
+      const rr = m * run * gL, ww = wW * gL;
+      addMove(M.walkb, ph, ww * dB, mq, mh, false, 1, 1, 2); addMove(M.runb, ph, rr * dB, mq, mh, false, 1, 1, 2);
+      addMove(M.walkl, ph, ww * dL, mq, mh, false, 1, 1, 2); addMove(M.runl, ph, rr * dL, mq, mh, false, 1, 1, 2);
+      addMove(M.walkr, ph, ww * dR, mq, mh, false, 1, 1, 2); addMove(M.runr, ph, rr * dR, mq, mh, false, 1, 1, 2);
+    }
+    if (on) {
+      if (was) addMove(this.wasMove!, this.wasU, mw * (1 - x), mq, mh, this.wasOnce, this.wasXZ, this.wasY, this.wasUpper ? 1 : 0);
+      addMove(this.capMove!, this.capU, mw * x, mq, mh, this.capOnce, this.capXZ, this.capY, this.capUpper ? 1 : 0);
     }
     const stepN = Math.floor(ph * 2);
-    if (stepN !== this.lastStep && m > 0.35) {
+    if (stepN !== this.lastStep && m > 0.35 && S !== 'roll') {
       this.lastStep = stepN;
       Sound.at('step', this.x, this.z, 0.3 + 0.1 * run, 0.92 + R(0, 0.16));
       if (R() < 0.5) FX.puff(this.x, this.y + 0.08, this.z, 1, 0.12, 0.7, 0.35, 0.5);
@@ -462,7 +826,8 @@ export class Hero {
       const lean = Math.atan2(_v1.z, _v1.y);
       P[C.aRx] = CARRY.aRx! + 0.22 * run + 0.07 * sway; P[C.aRz] = CARRY.aRz! + 0.05 * run;
       P[C.fRx] = CARRY.fRx! - 0.42 * run + 0.04 * bob + Math.sin(t * 1.3) * 0.012;
-      P[C.blX] = 0.62 - 0.2 * run + 0.03 * bob - (lean + P[C.aRx] + P[C.fRx]); P[C.blY] = CARRY.blY! + 0.05 * sway;
+      this.carryX = 0.62 - 0.2 * run + 0.03 * bob; this.carryY = CARRY.blY! + 0.05 * sway;
+      P[C.blX] = this.carryX - (lean + P[C.aRx] + P[C.fRx]); P[C.blY] = this.carryY;
       P[C.headY] = 0;
       if (mw > 0) { P[C.blX] = lerp(P[C.blX], this.capBlade, mw); P[C.blY] = lerp(P[C.blY], 0, mw); k = 40; }
     }
@@ -476,24 +841,53 @@ export class Hero {
     b.hips.rotation.set(Q[C.hipsX], Q[C.hipsY], 0);
     b.torso.rotation.set(Q[C.torX], Q[C.torY], Q[C.torZ]); b.head.rotation.set(Q[C.headX], Q[C.headY], 0);
     b.armL.rotation.set(Q[C.aLx], Q[C.aLy], Q[C.aLz]); b.foreL.rotation.set(Q[C.fLx], 0, 0); b.handL.rotation.set(Q[C.hLx], 0, 0);
-    b.armR.rotation.set(Q[C.aRx], Q[C.aRy], Q[C.aRz]); b.foreR.rotation.set(Q[C.fRx], 0, 0); b.blade.rotation.set(Q[C.blX], Q[C.blY], 0);
+    b.armR.rotation.set(Q[C.aRx], Q[C.aRy], Q[C.aRz]); b.foreR.rotation.set(Q[C.fRx], 0, 0); b.handR.quaternion.identity();
     b.legL.rotation.set(Q[C.lLx], 0, Q[C.lLz]); b.shinL.rotation.set(Q[C.sLx], 0, 0);
     b.legR.rotation.set(Q[C.lRx], 0, Q[C.lRz]); b.shinR.rotation.set(Q[C.sRx], 0, 0);
     // feet stay nearer level than the legs that carry them (and dead level when a clip plants them)
     b.footL.rotation.set(-(Q[C.lLx] + Q[C.sLx]) * Q[C.flat], 0, 0); b.footR.rotation.set(-(Q[C.lRx] + Q[C.sRx]) * Q[C.flat], 0, 0);
-    // ...and under whatever of that is keyed, the captured gait (the sword arm is always keyed: it has the blade to mind)
+    // ...and under whatever of that is keyed, the captured gait. The sword arm has the blade to mind: it keeps its keyed
+    // carry, and takes only a share of the captured swing as the pace picks up, so that it works with the stride and
+    // does not hang dead beside it (its hand is given to the blade below)
+    const free = (1 - cw) * (1 - mw), swing = free * m * SWING;
     if (own > 0.001) {
       const jb = this.jb;
       for (let j = 0; j < NJ; j++) {
-        const arm = j >= SWORD_ARM && j < SWORD_ARM + 3;
-        if (arm && mw <= 0) continue;
+        const arm = j >= SWORD_ARM && j < SWORD_ARM + 3, w = !arm ? own : j < SWORD_ARM + 2 ? Math.max(mw, swing) : mw;
+        if (w <= 0) continue;
         const o = j * 4, l = Math.hypot(mq[o], mq[o + 1], mq[o + 2], mq[o + 3]) || 1;
-        jb[j].quaternion.slerp(_q1.set(mq[o] / l, mq[o + 1] / l, mq[o + 2] / l, mq[o + 3] / l), arm ? mw : own);
+        jb[j].quaternion.slerp(_q1.set(mq[o] / l, mq[o + 1] / l, mq[o + 2] / l, mq[o + 3] / l), w);
       }
     }
+    this.fingers(dt);
     this.root.position.set(this.x, this.y + this.lift, this.z); this.root.rotation.y = this.yaw + this.spin;
     this.pivot.rotation.set(this.pitch, 0, this.roll); this.root.visible = !this.hide;
     this.root.updateMatrixWorld(true);
+    // the blade. A keyed move says how it lies in the fist (blX, blY); with nothing keyed it is held to a line of its own
+    // in the world, low and ahead, whatever the arm that carries it is doing. `_qX`: its turn out of the hand's frame
+    const hold = this.hold;
+    _qX.setFromEuler(_e.set(Q[C.blX], Q[C.blY], 0, 'YXZ'));
+    if (hold) _qX.premultiply(hold).multiply(_qG.copy(hold).invert());
+    if (free > 0.001) {
+      this.root.getWorldQuaternion(_qB).multiply(_q0.setFromEuler(_e.set(this.carryX, this.carryY, 0, 'YXZ')));
+      if (hold) _qB.multiply(_qG.copy(hold).invert());
+      b.handR.getWorldQuaternion(_qW).invert();
+      _qX.slerp(_qW.multiply(_qB), free);
+    }
+    if (hold) {
+      // fingers closed on a hilt: the wrist gives what a wrist can toward where the hilt has to lie (either way up: a
+      // fist holds a hilt the same turned end for end), and the hilt lies across the palm for the rest
+      _v1.copy(HILT).applyQuaternion(hold); _v2.copy(_v1).applyQuaternion(_qX);
+      const dot = _v1.dot(_v2); if (dot < 0) _v2.negate();
+      const phi = Math.acos(Math.min(1, Math.abs(dot)));
+      _ax.crossVectors(_v1, _v2);
+      if (_ax.lengthSq() > 1e-8) {
+        _qW.setFromAxisAngle(_ax.normalize(), WRIST * Math.sin(2 * phi));
+        b.handR.quaternion.multiply(_qW); _qX.premultiply(_qW.invert());
+      }
+      b.blade.quaternion.copy(_qG.copy(hold).invert()).multiply(_qX).multiply(hold);
+    } else b.blade.quaternion.copy(_qX);
+    b.handR.updateMatrixWorld(true);
     // both hands on the hilt: the off hand is brought to it, elbow down and out to its own side
     const two = this.two = damp(this.two, mc?.two ? 1 : 0, mc?.two ? 20 : 9, dt), gw = two * sat(mw * 1.4);
     if (gw > 0.002) {
@@ -520,11 +914,16 @@ export class Hero {
       if (!this.bit && st > B.wind + 0.03 && _v2.y < this.y + 0.3) { this.bit = true; this.splash(_v2.x, _v2.z, B.heavy ? 1.3 : 0.9); Sound.at('step', _v2.x, _v2.z, 0.7, R(0.6, 0.7)); }
     }
     this.trail.update(t);
+    // cloth hangs from where the body now is (hung afresh if the hero was moved outright: a blink is not a gust)
+    if (this.cloth) {
+      if (Math.hypot(this.x - this.lx, this.z - this.lz) > 2.5) this.cloth.reset();
+      this.lx = this.x; this.lz = this.z; this.cloth.update(dt);
+    }
     // the blade's small pool of light
     const hum = 1 + 0.1 * Math.sin(t * 43);
     b.blade.localToWorld(_v1.set(0, 0, 0.6));
     const bl = this.bladeLight; bl.x = _v1.x; bl.y = clamp(_v1.y + 0.15, this.y + this.lift + 0.4, this.y + this.lift + 2); bl.z = _v1.z;
-    bl.i = this.hide ? 0 : 3.4 * hum + this.flare;
+    bl.i = this.hide ? 0 : 3.4 * hum * BLADE.pool + this.flare;
     LAMP.at.value.set(bl.x, bl.y, bl.z, bl.i * 0.45); LAMP.col.value.setRGB(bl.r, bl.g, bl.b);
     const fl = this.fill; fl.x = this.x - CAM.fwd.x * 1.7 + CAM.right.x * 0.9; fl.y = this.y + this.lift + 2.2; fl.z = this.z - CAM.fwd.z * 1.7 + CAM.right.z * 0.9;
   }

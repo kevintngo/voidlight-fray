@@ -31,10 +31,16 @@ Then open http://127.0.0.1:5197. The title screen asks who goes in; `?level=fray
 shelf of crystal, with sea stacks, broken arches and the hand of something enormous standing in the depths around them.
 It rains, barely; the ground is wet through, puddles mirror the sky, and lightning walks the horizon.
 
+**The other place.** The Vigil (`?level=vigil`): a paved road up a snow mountain under a full moon, across two
+terraces and under a gate arch, up a great stair to a temple; through its nave and a round gate, a domed hall sized for
+something very large. Snow falls and blows off the ridges, fires burn in iron bowls, a glacier comes down across the
+upper terrace; across the valley stands a far range, and things hang in the sky and drift. Nothing lives there yet. It
+is built in `src/world/vigil/` from sixty-nine Tripo H3.5 models.
+
 **What lives there.** Not much, and all of it large: spinnerets (the size of a hound, in pairs), tenters (six metres of
 stilts) and distaffs (drifting bells that discharge). A dozen or so across the whole place.
 
-**Heroes.** The Star-Knight and Vesper.
+**Heroes.** The Star-Knight, Vesper and Mira. Mira was modelled with Tripo H3.5 from four drawn views; her gauntlets were made on their own and fitted to her wrists, so her fingers are jointed (`src/hero/hands.ts`), and the strips of her tabard that hang free are swung as cloth (`src/hero/cloth.ts`).
 
 **Spells.** Skybreak, Riftblade, Maelstrom, Tempest, Singularity, Faultline, Ember Lance, Void Star, Rime Sigil and Aegis.
 
@@ -67,6 +73,6 @@ SITE_URL=https://example.com npm run build
 - `src/` the game. `src/world/fray/` is the place; `src/world/rain.ts` and `src/world/storm.ts` the weather; `src/audio/weather.ts` its sound; `src/foes/` what lives there; `src/spells/` and `src/vfx/` the effects; `src/ui/touch.ts` the phone controls.
 - `public/assets/` what the game loads: models, textures, sounds, icons.
 - `public/assets/models-lite/`, `hero-lite/`, `tex-lite/` the lighter set a phone is given instead (`src/core/device.ts`): half-size pictures, about half the triangles. `node tools/lite.mjs` remakes it after a model or texture changes.
-- `tools/` the scripts that made those assets (`tools/assets.mjs` and `tools/fal.mjs`: concept image to 3D model; `tools/blender/knight-moves.py`: motion capture onto the knight).
+- `tools/` the scripts that made those assets (`tools/assets.mjs` and `tools/fal.mjs`: concept image to 3D model; `tools/blender/rig-knight.py`: a generated figure given a skeleton, and with `--hands` and `--cloth` jointed fingers and cloth that swings; `tools/blender/knight-moves.py`: motion capture onto it).
 - `src/dev/` development only: `?view=id,id` stands chosen models on a bare deck.
 - `art/` the raw sources (concept art, unprocessed models) and the log of what generating them cost. Too large for the repository, so it is not in it; the asset scripts make it as they run.

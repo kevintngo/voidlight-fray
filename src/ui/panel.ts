@@ -10,6 +10,8 @@ export type Mode = 'play' | 'loadout' | 'pause';
 
 export interface PanelHost {
   hero: Hero; level: Level;
+  /** soulslike play: there are no spells to choose among */
+  souls?: boolean;
   /** who and where a switch would lead to */
   nextHero: { id: string; name: string }; nextLevel: { id: string; name: string };
   /** the bar's six spell slots: the loadout panel treats them as sockets too */

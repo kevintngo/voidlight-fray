@@ -6,7 +6,9 @@ import { Sound } from '../audio/sound';
 import { LITE_ASK } from '../core/device';
 import { Input } from '../core/input';
 import { ABILITIES } from '../hero/abilities';
-import { HEROES, type Hero } from '../hero/hero';
+import { Vector3 } from 'three';
+import { worldToScreen } from '../engine/view';
+import { HEROES, SOULS, type Hero } from '../hero/hero';
 import { Loadout, SLOTS, SLOT_KEYS } from '../hero/loadout';
 import { LEVELS, type Level } from '../world/level';
 import { GLYPH } from './art';
@@ -33,6 +35,18 @@ const SWEEP = 240, WARD = 160;
 
 let hero: Hero | null = null;
 let mode: Mode = 'play';
+/** soulslike play (Level.souls): no spells on the bar; the hero's wind, who the eye is held on, and other keys */
+let souls = false;
+let stam: HTMLElement | null = null, stamFill: HTMLElement | null = null, lockEl: HTMLElement | null = null, grabEl: HTMLElement | null = null;
+let stamShown = -1, stamOut = false, stamFull = 0, lockOn = false, grabOn = false;
+const _s = new Vector3();
+/** What a thumb can do in soulslike play beside strike and jump, and the mark each button carries (a 16-unit line drawing). */
+const ACTS: Array<{ act: 'roll' | 'heavy' | 'guard' | 'lock'; hue: string; d: string }> = [
+  { act: 'roll', hue: '#bcd9ff', d: 'M3 10.5a5 5 0 1 1 5 3.5M8 14l-2.4-2M8 14l-2 2.4' },
+  { act: 'heavy', hue: '#ffb070', d: 'M3 13L11.5 4.5M9.5 3.5h3v3M4.2 9.6l2.2 2.2M2.5 6.5l1.5-1.5M6 3l-1 1.6' },
+  { act: 'guard', hue: '#cfe0ff', d: 'M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4z' },
+  { act: 'lock', hue: '#ffd9a8', d: 'M8 3v2.2M8 10.8V13M3 8h2.2M10.8 8H13M8 6.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8' },
+];
 let root!: HTMLElement, tip!: HTMLElement, hints!: HTMLElement, taps!: HTMLElement;
 const slots: BarSlot[] = [];
 let attack!: BarSlot, jump!: BarSlot;
@@ -114,21 +128,26 @@ function setMode(m: Mode): void {
   Hud.modal = m !== 'play';
   Input.locked = Hud.modal; if (Hud.modal) Input.release();
   document.body.classList.toggle('held', Hud.modal); root.classList.toggle('held', Hud.modal);
-  for (const k of ['loadout', 'pause'] as const) { panels[k]!.show(m === k); tools[k]!.classList.toggle('on', m === k); }
+  for (const k of ['loadout', 'pause'] as const) { panels[k]?.show(m === k); tools[k]?.classList.toggle('on', m === k); }
   hideTip();
   Sound.play(m === 'play' ? 'ui_close' : 'ui_open', 1);
   // nothing pressed while the panel was up is owed to the game
-  if (m === 'play') { for (const k in Input.tap) Input.tap[k] = false; Input.castSlot = 0; Input.lmb = Input.rmb = false; }
+  if (m === 'play') {
+    for (const k in Input.tap) Input.tap[k] = false; Input.castSlot = 0; Input.lmb = Input.rmb = false;
+    // soulslike play: the mouse is the eye's again (where the press that closed the panel may ask for it)
+    if (souls && !Touch.on) Input.grab();
+  }
 }
 
 function onKey(e: KeyboardEvent): void {
   const h = hero;
   if (!h || e.ctrlKey || e.metaKey || e.altKey) return;
   if (mode === 'play') {
-    if (e.code === 'Tab') { e.preventDefault(); if (!e.repeat) setMode('loadout'); }
+    if (e.code === 'Tab' && souls) e.preventDefault();          // (the lock: core/input.ts)
+    else if (e.code === 'Tab') { e.preventDefault(); if (!e.repeat) setMode('loadout'); }
     else if (e.code === 'Escape') { if (!e.repeat) setMode('pause'); }
     else if (e.code === 'KeyH') { if (!e.repeat) showHints(hints.classList.contains('off')); }
-    else if (!e.repeat) {
+    else if (!e.repeat && !souls) {
       // a spell asked for while it cools says no (but not the one being cast this moment: that press was the cast)
       const i = slotOfKey(e.code);
       if (i >= 0 && h.cdOf(slots[i].id) > 0.05 && h.ab?.id !== slots[i].id) deny(slots[i]);
@@ -137,18 +156,27 @@ function onKey(e: KeyboardEvent): void {
   }
   // a panel is open: the game hears none of this
   e.stopImmediatePropagation();
-  if (e.code === 'Tab') { e.preventDefault(); if (!e.repeat) setMode(mode === 'loadout' ? 'play' : 'loadout'); }
+  if (e.code === 'Tab') { e.preventDefault(); if (!e.repeat && !souls) setMode(mode === 'loadout' ? 'play' : 'loadout'); }
   else if (e.code === 'Escape') { if (!e.repeat) setMode('play'); }
   else if (panels[mode]!.key(e)) e.preventDefault();
 }
 
 function build(h: Hero, level: Level): void {
   root = el('div', 'ui'); root.id = 'hud';
+  souls = !!level.souls; root.classList.toggle('souls', souls);
 
   attack = barSlot('attack', 'LMB', true, false); attack.bind('attack', '#cfe0ff');
-  jump = barSlot('jump', 'Space', true, false); jump.bind('jump', '#bcd9ff');
+  jump = barSlot('jump', souls ? 'F' : 'Space', true, false); jump.bind('jump', '#bcd9ff');
   const bar = el('div', 'bar', el('i', 'rail plate', el('b')), attack.root, jump.root, el('i', 'sep'));
-  for (let i = 0; i < SLOTS; i++) {
+  // soulslike play has no spells: under a thumb the bar carries the roll, the heavy blow, the guard and the lock
+  // instead (a desk has keys for them, and shows no slots at all)
+  const acts = !souls ? [] : ACTS.map((a) => {
+    const sl = makeSlot('', true); sl.root.classList.add('act'); sl.root.style.setProperty('--hue', a.hue);
+    sl.ico.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='-5 -5 26 26' fill='none' stroke='${a.hue}' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'><path d='${a.d}'/></svg>`)}"), radial-gradient(circle at 50% 56%, color-mix(in srgb, ${a.hue} 30%, #000), #07080c 72%)`;
+    bar.append(sl.root);
+    return { el: sl.root, act: a.act };
+  });
+  for (let i = 0; i < (souls ? 0 : SLOTS); i++) {
     const s = barSlot('', SLOT_KEYS[i].label, false, true);
     slots.push(s); bind(i); bar.append(s.root);
     s.root.addEventListener('pointerdown', (e) => {
@@ -173,22 +201,36 @@ function build(h: Hero, level: Level): void {
     tools[m] = b;
     return b;
   };
-  bar.append(el('i', 'sep'), tool('loadout', 'Tab', 'Loadout', 'Change which six of the ten spells you carry. The world waits while you choose.'), tool('pause', 'Esc', 'Menu', 'Pause. Switch hero or level, or go back to the title.'));
+  if (souls) bar.append(tool('pause', 'Esc', 'Menu', 'Pause. Switch hero or level, or go back to the title.'));
+  else bar.append(el('i', 'sep'), tool('loadout', 'Tab', 'Loadout', 'Change which six of the ten spells you carry. The world waits while you choose.'), tool('pause', 'Esc', 'Menu', 'Pause. Switch hero or level, or go back to the title.'));
   bar.addEventListener('contextmenu', (e) => e.preventDefault());
 
   tip = el('div', 'tip plate');
   const hint = (label: string, ...keys: string[]): HTMLElement => el('span', 'cap', label, ...keys.map(key));
-  hints = el('div', 'hints',
-    hint('Move', 'W', 'A', 'S', 'D'), hint('Jump', 'Space'), hint('Strike', 'LMB'), hint('Camera', 'hold RMB'), hint('Spells', ...SLOT_KEYS.map((k) => k.label)),
-    hint('Loadout', 'Tab'), hint('Menu', 'Esc'), hint('Keys', 'H'));
+  hints = souls
+    ? el('div', 'hints',
+      hint('Move', 'W', 'A', 'S', 'D'), hint('Camera', 'Mouse'), hint('Roll', 'Space'), hint('Sprint', 'hold Space'), hint('Jump', 'F'),
+      hint('Light', 'LMB'), hint('Heavy', 'Shift+LMB', 'E'), hint('Guard', 'RMB'), hint('Lock on', 'Q'), hint('Menu', 'Esc'), hint('Keys', 'H'))
+    : el('div', 'hints',
+      hint('Move', 'W', 'A', 'S', 'D'), hint('Jump', 'Space'), hint('Strike', 'LMB'), hint('Camera', 'hold RMB'), hint('Spells', ...SLOT_KEYS.map((k) => k.label)),
+      hint('Loadout', 'Tab'), hint('Menu', 'Esc'), hint('Keys', 'H'));
   // the same, said for thumbs
   const say = (what: string, how: string): HTMLElement => el('span', 'cap', el('b', '', what), how);
-  taps = el('div', 'hints taps', say('Tap', 'a spell: nearest enemy'), say('Drag', 'a spell: aim it'), say('Hold', 'strike'), say('Pinch', 'zoom'));
+  taps = souls
+    ? el('div', 'hints taps', say('Tap', 'roll'), say('Hold', 'roll: sprint'), say('Hold', 'strike, guard'), say('Pinch', 'zoom'))
+    : el('div', 'hints taps', say('Tap', 'a spell: nearest enemy'), say('Drag', 'a spell: aim it'), say('Hold', 'strike'), say('Pinch', 'zoom'));
 
   root.append(hints, taps, bar, tip);
+  if (souls) {
+    // the hero's wind, top left; the mark on whoever the eye is held on; and, while the pointer is loose, how to take the eye
+    stamFill = el('b'); stam = el('div', 'vitals', el('i', 'stam', stamFill));
+    lockEl = el('i', 'lockmark'); grabEl = el('div', 'grab cap', 'Click to look around');
+    root.append(stam, lockEl, grabEl);
+    Input.onDrop = () => { if (mode === 'play') setMode('pause'); };
+  }
   document.body.append(root);
   Touch.init({
-    hero: h, root, attack: attack.root, jump: jump.root, slots: slots.map((s) => s.root),
+    hero: h, root, attack: attack.root, jump: jump.root, slots: slots.map((s) => s.root), acts,
     playing: () => mode === 'play',
     spell: (i) => ({ id: slots[i].id, hue: ABILITIES[slots[i].id].hue }),
     deny: (i) => deny(slots[i]),
@@ -197,14 +239,14 @@ function build(h: Hero, level: Level): void {
 
   const after = <T extends { id: string }>(all: Record<string, T>, id: string): T => { const ids = Object.keys(all); return all[ids[(ids.indexOf(id) + 1) % ids.length]]; };
   const host: PanelHost = {
-    hero: h, level, nextHero: after(HEROES, h.kind.id), nextLevel: after(LEVELS, level.id), barSlots: slots,
+    hero: h, level, souls, nextHero: after(HEROES, h.kind.id), nextLevel: after(LEVELS, level.id), barSlots: slots,
     open: setMode,
     go(where) {
       if (where === 'title') leaveTo(location.pathname);
       else leaveTo(`?level=${where === 'level' ? host.nextLevel.id : level.id}&hero=${where === 'hero' ? host.nextHero.id : h.kind.id}${LITE_ASK}`);
     },
   };
-  panels.loadout = makeLoadoutPanel(host);
+  if (!souls) panels.loadout = makeLoadoutPanel(host);
   panels.pause = makePauseMenu(host);
 }
 
@@ -216,20 +258,36 @@ export const Hud = {
     if (hero) return;
     hero = h;
     build(h, level);
-    Loadout.onChange(() => { for (let i = 0; i < SLOTS; i++) bind(i); });
+    Loadout.onChange(() => { for (let i = 0; i < slots.length; i++) bind(i); });
     // ahead of the game's own listener, so that keys pressed in a panel never reach it
     window.addEventListener('keydown', onKey, true);
-    showHints(true, 9);
+    showHints(true, souls ? 14 : 9);
   },
   /** Every frame, with real seconds. */
   update(dt: number): void {
     const h = hero;
     if (!h) return;
     const casting = h.state === 'cast' && h.ab ? h.ab.id : '';
-    for (let i = 0; i < SLOTS; i++) { const s = slots[i]; sweep(s, h.cdOf(s.id)); press(s, s.id === casting); }
+    for (let i = 0; i < slots.length; i++) { const s = slots[i]; sweep(s, h.cdOf(s.id)); press(s, s.id === casting); }
     press(jump, h.air);
     press(attack, h.state === 'attack');
     ward(h);
+    if (souls && stam && stamFill && lockEl && grabEl) {
+      // the wind: written only when it moves; it dims once it has stood full a while, and shakes when asked for more than there is
+      const p = Math.round((h.stamina / SOULS.stamina) * 200);
+      if (p !== stamShown) { stamShown = p; stamFill.style.transform = `scaleX(${(p / 200).toFixed(3)})`; }
+      stamFull = p >= 200 ? stamFull + dt : 0;
+      stam.classList.toggle('rest', stamFull > 2.5);
+      const out = h.refused > 0;
+      if (out !== stamOut) { stamOut = out; if (out) { shake(stam); Sound.play('ui_deny', 0.6); } }
+      // the lock's mark, on the chest of whoever it holds
+      const L = mode === 'play' ? h.lock : null;
+      if (L) { worldToScreen(L.x, L.y + (L.def?.height ?? 2) * 0.55, L.z, _s); lockEl.style.transform = `translate(${(_s.x * window.innerWidth).toFixed(1)}px, ${((1 - _s.y) * window.innerHeight).toFixed(1)}px)`; }
+      const on = !!L && _s.z > 0;
+      if (on !== lockOn) { lockOn = on; lockEl.classList.toggle('on', on); }
+      const loose = mode === 'play' && !Touch.on && !Input.grabbed && !Input.noGrab;
+      if (loose !== grabOn) { grabOn = loose; grabEl.classList.toggle('on', loose); }
+    }
     Touch.update();
     if (hintT > 0 && hintT !== Infinity && mode === 'play' && (hintT -= dt) <= 0) showHints(false);
   },

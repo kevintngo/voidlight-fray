@@ -15,17 +15,19 @@ const STEEL: RGB = [1.15, 1.15, 1.22], IRON: RGB = [0.5, 0.5, 0.56], BRASS: RGB 
 const BONE: RGB = [2.7, 2.5, 2.05], OXIDE: RGB = [2.2, 0.48, 0.28], OCHRE: RGB = [2.7, 1.75, 0.38], SLATE: RGB = [0.8, 1.1, 1.45];
 const EYE: RGB = [1, 0.13, 0.06], COAL: RGB = [1, 0.42, 0.08];
 
-export type Kind = 'bobbin' | 'treadle' | 'shuttle' | 'mangle' | BioKind;
+/** The Vigil's machines: their bodies are fetched, not forged (wardens.ts). */
+export type WardenKind = 'lancer' | 'hound' | 'bulwark' | 'arbalest' | 'skitter';
+export type Kind = 'bobbin' | 'treadle' | 'shuttle' | 'mangle' | BioKind | WardenKind;
 
 // How far through its blow it is: `up` rises through the wind-up and is let go as the blow falls, `down` is the blow
 // itself and what is left of it while it recovers.
-function blow(m: Motion): { up: number; down: number; hit: number } {
+export function blow(m: Motion): { up: number; down: number; hit: number } {
   if (m.state !== 'attack') return { up: 0, down: 0, hit: 0 };
   const a = sat(m.st / m.wind), hit = sat((m.st - m.wind) / 0.07), rec = sat((m.st - m.wind - 0.07) / Math.max(m.after - 0.07, 0.01));
   const up = (1 - (1 - a) * (1 - a)) * (1 - hit), down = hit * (1 - rec * rec * (3 - 2 * rec));
   return { up, down, hit };
 }
-const ease = (o: { rotation: { x: number; y: number; z: number } }, x: number, y: number, z: number, k: number, dt: number): void => {
+export const ease = (o: { rotation: { x: number; y: number; z: number } }, x: number, y: number, z: number, k: number, dt: number): void => {
   o.rotation.x = damp(o.rotation.x, x, k, dt); o.rotation.y = damp(o.rotation.y, y, k, dt); o.rotation.z = damp(o.rotation.z, z, k, dt);
 };
 
@@ -315,4 +317,4 @@ function mangle(): Blueprint {
   };
 }
 
-export const BLUEPRINTS: Record<Kind, () => Blueprint> = { bobbin, treadle, shuttle, mangle, ...BIO_PRINTS };
+export const BLUEPRINTS: Record<Exclude<Kind, WardenKind>, () => Blueprint> = { bobbin, treadle, shuttle, mangle, ...BIO_PRINTS };

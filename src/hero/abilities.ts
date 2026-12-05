@@ -36,6 +36,8 @@ export interface Mocap {
   blade?: (t: number) => number;
   /** both hands are on the hilt in this capture: the off hand is held to it */
   two?: boolean;
+  /** it takes the trunk, the head and the arms only: the legs go on walking under it (a guard held on the move) */
+  upper?: boolean;
 }
 
 export interface Ability {

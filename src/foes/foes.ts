@@ -24,6 +24,7 @@ import { Lights, type LightSrc } from '../engine/lights';
 import { FX } from '../engine/particles';
 import { scene } from '../engine/post/pipeline';
 import { arcBolt } from '../vfx/arc';
+import { clash, rime } from '../vfx/clash';
 import { blast } from '../vfx/blast';
 import { VFX } from '../vfx/stage';
 import type { NavField } from '../world/nav';
@@ -31,6 +32,7 @@ import { OrganLight, bleed, burst, gash } from './ichor';
 import { Body, Debris, type Blueprint, type Motion, type Piece, type Slump, type Throw } from './mech';
 import { BLUEPRINTS, type Kind } from './mech-kinds';
 import { SIZE, discharge, jab, lash, lunge, pounce, strike, type Move } from './moves';
+import { DIM, RIME, WARDENS, Wardens, knell, loadWardens as openWardens, smite } from './wardens';
 
 export type { Kind } from './mech-kinds';
 export type Harm = 'steel' | 'fire' | 'void' | 'frost' | 'force' | 'shock';
@@ -71,6 +73,14 @@ export interface KindDef {
   tread?: readonly [number, number];
   /** how wide it is to walls and rocks, where that is less than how wide it is to bodies */
   girth?: number;
+  /** a Warden: it stood in the snow, frost comes off it with the sparks, and it ends cold and soon */
+  cold?: boolean;
+  /** they take turns at their quarry, as the grown things do, and do not all strike at once */
+  turns?: boolean;
+  /** what it says on seeing its quarry, where its voice has no such sound of its own: a sound, and how it is pitched */
+  cry?: readonly [string, number];
+  /** it carries a shield (a piece called `shield`): steel that comes at it from within this of dead ahead (rad), while it stands behind it, is taken on that */
+  shield?: number;
 }
 const SMALL = { hp: 60, r: 0.36, mass: 1, walk: 0.9, run: 3.5, chargeAt: 2.6, reach: 1.25, dmg: 8, aggro: 10.5, poise: 16, wind: 0.42, after: 0.5, rest: 0.9, voice: 'mech' as const, moves: [strike(1.25, 8, 0.42, 0.5, 0.9)] };
 const KINDS: Record<Kind, KindDef> = {
@@ -81,15 +91,18 @@ const KINDS: Record<Kind, KindDef> = {
   // the Fray's own. They are large: the least of them stands to a man's chest, and the rest are fought from underneath
   spinneret: { size: SIZE.spinneret, height: 1.28, hp: 70, r: 0.75, mass: 1.6, walk: 3.2, run: 7.4, chargeAt: 0, reach: 2, dmg: 9, aggro: 15, poise: 18, wind: 0.42, after: 0.5, rest: 1.6, voice: 'skitter', bio: true, way: 'dart', keep: 5.6, turn: 10, notice: 0.35, brood: 2, moves: [pounce] },
   tenter: { size: SIZE.tenter, height: 6, hp: 260, r: 1, mass: 4, walk: 1.9, run: 3.6, chargeAt: 13, reach: 5, dmg: 20, aggro: 19, poise: 55, wind: 1.05, after: 1.05, rest: 2.2, voice: 'stalker', bio: true, way: 'loom', keep: 7, turn: 2.8, notice: 0.8, tread: [0.5, 0.5], moves: [lunge, jab] },
+  ...WARDENS,
   distaff: { size: SIZE.distaff, height: 5.5, hp: 190, r: 1, mass: 2, walk: 1.8, run: 3.6, chargeAt: 10, reach: 5, dmg: 15, aggro: 18, poise: 36, wind: 1.25, after: 0.9, rest: 1.5, voice: 'medusa', bio: true, way: 'drift', keep: 6.4, close: 2.6, turn: 2.5, notice: 0.7, moves: [discharge, lash] },
 };
 const PRINTS: Partial<Record<Kind, Blueprint>> = {};
-const _v = new Vector3(), _a = new Vector3();
+const _v = new Vector3(), _a = new Vector3(), _n = new Vector3();
 
 /** Forge the machines' pieces. (Nothing to fetch: they are built, not downloaded.) */
 export async function loadFoes(_aniso: number): Promise<void> {
-  for (const k of Object.keys(BLUEPRINTS) as Kind[]) PRINTS[k] = BLUEPRINTS[k]();
+  for (const k of Object.keys(BLUEPRINTS) as Array<keyof typeof BLUEPRINTS>) PRINTS[k] = BLUEPRINTS[k]();
 }
+/** Fetch the Wardens (only a level they keep needs them). */
+export async function loadWardens(aniso: number): Promise<void> { Object.assign(PRINTS, await openWardens(aniso)); }
 
 type State = 'idle' | 'alert' | 'chase' | 'attack' | 'hit' | 'frozen' | 'dying' | 'dead';
 type Death = '' | 'fall' | 'burn' | 'void' | 'shatter' | 'force' | 'shock' | 'drop';
@@ -160,6 +173,10 @@ export class Foe {
   /** its lying down, if that is how it dies: which of the things that happen once it is down is next, how long it has lain, how far gone it is (0..1) */
   private lay: Lay | null = null; private laid = 0; private cold = 0; private dim = 0;
   private lamp: { src: LightSrc; held: boolean } | null = null;
+  /** struck an instant ago: how hard it still feels it, and the way the blow went (its own frame) */
+  jar = 0; private jx = 0; private jz = 0;
+  /** the mark the last edge left on it: where and how it lies (its own frame), and how hot it still is */
+  private scarH = 0; private scarAt = new Vector3(); private scarE = new Vector3(1, 0, 0); private scarN = new Vector3(0, 1, 0);
   private m: Motion = { x: 0, y: 0, z: 0, yaw: 0, lift: 0, vx: 0, vz: 0, state: 'idle', st: 0, wind: 1, after: 1, look: 0, frozen: false, shock: 0, move: '', go: 0, hit: -1, dist: 9, hp: 1, stiff: 0, burn: 0, death: '', dur: 1, dx: 0, dz: 0 };
 
   constructor(readonly kind: Kind, x: number, z: number, yaw: number, y: number, nav: NavField) {
@@ -186,6 +203,13 @@ export class Foe {
     m.move = M.id; m.go = M.go; m.hit = this.state === 'attack' && this.hitAt >= 0 ? this.st - this.hitAt : -1;
     m.hp = sat(this.hp / this.hpMax); m.stiff = this.chill; m.burn = this.def.bio ? sat(this.burn / 1.2) * (this.state === 'hit' || this.state === 'dying' ? 1 : 0.35) : 0;
     m.death = this.death; m.dur = this.end?.dur ?? (this.lay ? 1.2 : 1); m.dx = this.ex * c - this.ez * s; m.dz = this.ex * s + this.ez * c;
+    this.jar = Math.max(0, this.jar - dt * 3.1); m.jolt = this.jar; m.jx = this.jx; m.jz = this.jz;
+    // the mark the last edge left on it goes with it, and cools
+    if (this.scarH > 0) {
+      this.scarH = Math.max(0, this.scarH - dt * 1.5);
+      const p = this.scarAt, e = _a.set(this.scarE.x * c + this.scarE.z * s, this.scarE.y, -this.scarE.x * s + this.scarE.z * c), n = _n.set(this.scarN.x * c + this.scarN.z * s, this.scarN.y, -this.scarN.x * s + this.scarN.z * c);
+      this.body.scar(this.x + p.x * c + p.z * s, this.y + this.lift + p.y, this.z - p.x * s + p.z * c, e, n, this.scarH * this.scarH);
+    }
     this.px = this.x; this.pz = this.z;
     return m;
   }
@@ -203,12 +227,26 @@ export class Foe {
     if (!this.alive) return false;
     const D = this.def, frozen = this.state === 'frozen', bio = !!D.bio, firm = this.state === 'attack' && !!this.move.hold && this.st >= this.move.wind && this.hitAt < 0;
     let dx = ux ?? this.x - fx, dz = uz ?? this.z - fz; const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+    // a shield: what comes at its front while it stands behind it rings on the shield, and little of it gets through.
+    // (Not once it has committed to its own blow, nor while it reels: then the shield is somewhere else)
+    if (D.shield && !frozen && h.harm === 'steel' && (this.state === 'idle' || this.state === 'alert' || this.state === 'chase' || (this.state === 'attack' && this.st < this.move.wind * 0.35)) && Math.abs(angDiff(this.yaw, Math.atan2(-dx, -dz))) < D.shield) {
+      const p = this.body.where('shield', _v), w = Math.min(1.6, 0.7 + h.dmg / 40), tx = sweep ? dz * sweep : -dz, tz = sweep ? -dx * sweep : dx, c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+      this.hp -= h.dmg * 0.25; this.flash = 0.45; this.body.hitColour(0.24, 0.28, 0.34);
+      this.body.recoil(dx, dz, this.yaw, 0.3 / Math.sqrt(D.mass)); this.jar = Math.min(0.8, 0.3 + h.dmg / 80); this.jx = dx * c - dz * s; this.jz = dx * s + dz * c;
+      this.kx += dx * (h.push ?? 0) * 0.3 / D.mass; this.kz += dz * (h.push ?? 0) * 0.3 / D.mass;
+      clash(p.x - dx * 0.12 + tx * RS(0.3), p.y + RS(0.4), p.z - dz * 0.12 + tz * RS(0.3), -dx, -dz, tx, tz, w * 0.8, 0.7, this.y);
+      Sound.at('mech_hit_heavy', this.x, this.z, 0.9, R(0.62, 0.7));
+      if (this.hp <= 0) this.die('fall', fx, fz, dx, dz);
+      return true;
+    }
     this.hp -= h.dmg * (frozen && h.harm !== 'frost' ? 1.6 : 1); this.flash = 1;
     const push = firm ? 0 : (h.push ?? 0) / (h.harm === 'force' ? Math.sqrt(D.mass) : D.mass); this.kx += dx * push; this.kz += dz * push;
     if (h.harm === 'void') this.body.hitColour(0.35, 0.16, 0.8); else if (h.harm === 'force') this.body.hitColour(0.2, 0.6, 0.8); else if (h.harm === 'shock') this.body.hitColour(0.25, 0.75, 1);
     else if (bio && h.harm === 'steel') { const c = this.ichor; this.body.hitColour(0.3 + c[0] * 0.5, 0.3 + c[1] * 0.5, 0.3 + c[2] * 0.5); }
+    else if (D.cold) this.body.hitColour(0.24, 0.28, 0.34);
     else this.body.hitColour(0.36, 0.25, 0.15);
     if (!frozen) this.body.recoil(dx, dz, this.yaw, Math.min(1.5, 0.35 + h.dmg / 45) / Math.sqrt(D.mass));
+    if (D.cold && !frozen) { const c = Math.cos(this.yaw), s = Math.sin(this.yaw); this.jar = Math.min(1.4, 0.55 + h.dmg / 50); this.jx = dx * c - dz * s; this.jz = dx * s + dz * c; }
     if (h.blade) Sound.at(bio ? (h.blade === 2 ? 'hit_heavy' : 'shell_hit') : h.blade === 2 ? 'mech_hit_heavy' : 'mech_hit', this.x, this.z, 1, R(0.94, 1.08));
     let hy = this.y + (this.kind === 'bobbin' ? 0.7 : Math.min(D.height * R(0.45, 0.7), R(1.6, 3.2))), cutX = this.x - dx * D.r * 0.7, cutZ = this.z - dz * D.r * 0.7;
     // an edge meets what it can reach: of something that stands over him, the part of it nearest the blade
@@ -231,6 +269,15 @@ export class Foe {
         VFX.flare(wx, hy, wz, 1.8 * w, c[0] + 0.25, c[1] + 0.25, c[2] + 0.25, 0.11, tx, tz, 0.9);
         VFX.flash(wx, hy, wz, c[0] + 0.2, c[1] + 0.2, c[2] + 0.2, 6 * w, 3.2, 0.14, { pow: 1.5, glow: 0.6 });
         Debris.chips(wx, hy, wz, frozen ? 0 : 3, (tx + dx) * 2.5, 3, (tz + dz) * 2.5, 1.8);
+      } else if (D.cold) {
+        // steel on a Warden: the whole of a blow (vfx/clash.ts), the frost it stood in struck off it, the line the edge
+        // drew across it left glowing, and the thing itself thrown by it
+        const heavy = h.blade === 2, c = Math.cos(this.yaw), s = Math.sin(this.yaw), ty = RS(0.45);
+        clash(wx, hy, wz, dx, dz, tx, tz, w * (heavy ? 1.25 : 1), 1, this.y);
+        Debris.rivets(wx, hy, wz, frozen ? 0 : heavy ? 5 : 3, (dx + tx * 0.5) * 3.4, 3.4, (dz + tz * 0.5) * 3.4, 2.2, DIM);
+        _a.set(tx, ty, tz).normalize(); _n.set(dx, 0, dz).cross(_a).normalize();
+        this.scarAt.set((wx - this.x) * c - (wz - this.z) * s, hy - this.y, (wx - this.x) * s + (wz - this.z) * c);
+        this.scarE.set(_a.x * c - _a.z * s, _a.y, _a.x * s + _a.z * c); this.scarN.set(_n.x * c - _n.z * s, _n.y, _n.x * s + _n.z * c); this.scarH = 1;
       } else {
         // steel on plate: a fan of sparks off the plate, a jet of them off the edge as it leaves, and whatever small
         // was not bolted down hard enough
@@ -268,14 +315,18 @@ export class Foe {
     if (bio) for (const p of this.body.pieces) if (p.on && p.def.organ && p.def.sheds !== undefined && left < p.def.sheds) this.pop(p, hot);
     const shed = this.body.release((p) => p.def.sheds !== undefined && left < p.def.sheds, (p, at) => {
       if (bio) { bleed(at.x, at.y, at.z, this.ichor, dx, dz, 8); Debris.chips(at.x, at.y, at.z, 2, dx * 2, 3, dz * 2, 2, hot); }
+      else if (D.cold) { clash(at.x, at.y, at.z, dx, dz, -dz, dx, 0.7, 1.4, this.y); return { vx: dx * R(2.5, 5) + RS(1.8), vy: R(3.5, 6), vz: dz * R(2.5, 5) + RS(1.8), spin: R(5, 12), life: R(3.6, 4.4), edge: DIM, fade: 1.8, motes: RIME }; }
       else FX.sparks(at.x, at.y, at.z, dx * 0.4, 0.3, dz * 0.4, 12, 8, 0.8, this.y);
       return { vx: dx * R(2, 4.5) + RS(1.6), vy: R(3, 5.5), vz: dz * R(2, 4.5) + RS(1.6), spin: R(6, 14), life: R(4.5, 6.5), edge: EMBER, heat: hot, twitch: p.def.limb ? R(1.2, 2.2) : 0, bleed: bio ? this.ichor : undefined };
     });
+    if (D.cold && shed) { Sound.at('mech_break', this.x, this.z, 0.6, R(1.15, 1.35)); this.jar = 1.4; }
     if (bio && shed) Sound.at('chitin_crack', this.x, this.z, 0.8, R(0.9, 1.15));
     if (firm) return true;
     // what has grown cannot bear fire: it thrashes
     this.stagger += bio && h.harm === 'fire' ? D.poise : h.dmg;
     if (this.stagger >= D.poise) { this.stagger = 0; this.state = 'hit'; this.st = 0; if (this.pullT <= 0) this.lift = 0; this.stun = 0.34 + 0.012 * Math.min(h.dmg, 40); }
+    // (a Warden that keeps its feet is still put off its blow for an instant by a heavy one)
+    else if (D.cold && h.blade === 2 && this.state === 'attack' && this.hitAt < 0 && this.st < this.move.wind) this.st = Math.max(0, this.st - 0.25);
     return true;
   }
   /** Draw it toward a point for a while, `up` metres off the ground (what is heavy comes up less far). */
@@ -298,7 +349,7 @@ export class Foe {
   bite(h: Target, dmg: number, on: boolean): boolean {
     const D = this.def, dx = h.x - this.x, dz = h.z - this.z, d = Math.hypot(dx, dz) || 1e-3;
     if (!on) return false;
-    if (h.hurt(dmg, dx / d, dz / d)) return true;
+    if (h.hurt(dmg, dx / d, dz / d)) { if (D.cold) smite(h, dx / d, dz / d, dmg); return true; }
     this.kx -= (dx / d) * 9 / D.mass; this.kz -= (dz / d) * 9 / D.mass; this.stagger = 0; this.state = 'hit'; this.st = 0; this.stun = 0.5; this.lift = 0;
     if (h.ward) {
       const sx = h.x - (dx / d) * h.ward, sz = h.z - (dz / d) * h.ward, p = this.limb(_v);
@@ -407,8 +458,24 @@ export class Foe {
       return;
     }
     // steel (or a throw): it stops, and is pieces, and the pieces fall
-    const far = how === 'force' ? 2.6 : 1;
+    const far = how === 'force' ? 2.6 : 1, cold = !!D.cold;
     Sound.at('mech_break', cx, cz, big ? 1.1 : 0.9, R(0.92, 1.1) * (big ? 0.75 : 1), 0.06);
+    if (cold) {
+      // a Warden: what held it together lets go all at once, and it is pieces. They lie where they fall a moment in
+      // the frost that came off them, and then go as the Fray's dead go: from their edges inward, in sparks
+      const tall = D.height > 1.9, k0 = tall ? 1.25 : 0.9;
+      knell(cx, cy, cz, tall);
+      FX.sparks(cx, cy, cz, dx * 0.5, 0.4, dz * 0.5, 30 * k0, 9, 1, this.y, 1);
+      for (let i = 0; i < (tall ? 30 : 16); i++) { const p = this.limb(_v); FX.add.spawn(p.x, p.y, p.z, dx * R(0, 4) + RS(3.5), R(0.5, 6), dz * R(0, 4) + RS(3.5), R(0.5, 1.3), R(0.03, 0.06), 4.6, 7, 10, 13, 0.2, this.y, 0.4); }
+      FX.dust(cx, this.y, cz, 1.1 * k0, dx, dz);
+      rime(cx, this.y, cz, 2.2 * k0, 7, 0.8);
+      Debris.rivets(cx, cy, cz, tall ? 8 : 5, dx * 3.5, 4, dz * 3.5, 3.6, DIM);
+      this.body.release(() => true, (p, at): Throw => {
+        const o = out(at, R(1, 3.2) * far), k = light(p);
+        return { vx: (dx * R(1.2, 4) * far + o.x) * k, vy: (R(1.8, 5) + o.y) * k, vz: (dz * R(1.2, 4) * far + o.z) * k, spin: R(4, 12), life: R(3.5, 4.3), edge: DIM, fade: 1.9, motes: RIME };
+      });
+      return;
+    }
     VFX.flash(cx, cy, cz, 1, 0.7, 0.35, big ? 16 : 9, 5, 0.22, { pow: 2, glow: 1.2 });
     for (let i = 0; i < (big ? 40 : 22); i++) { const p = this.limb(_v); FX.add.spawn(p.x, p.y, p.z, dx * R(0, 5) + RS(4.5), R(0.5, 7), dz * R(0, 5) + RS(4.5), R(0.35, 1.1), R(0.03, 0.06), 11, 7.6, 3.8, 15, 0, this.y, 1); }
     VFX.flare(cx, cy, cz, big ? 3.4 : 2.2, 1, 0.6, 0.26, 0.13, -dz, dx, 1);
@@ -491,7 +558,7 @@ export class Foe {
 
     switch (this.state) {
       case 'idle':
-        if (!this.hold && d < D.aggro && Math.abs(h.y - this.y) < 1.7) { this.state = D.notice ? 'alert' : 'chase'; this.st = 0; Sound.at(D.voice + '_alert', this.x, this.z, 0.8, R(0.9, 1.1)); }
+        if (!this.hold && d < D.aggro && Math.abs(h.y - this.y) < 1.7) { this.state = D.notice ? 'alert' : 'chase'; this.st = 0; Sound.at(D.cry ? D.cry[0] : D.voice + '_alert', this.x, this.z, 0.8, R(0.9, 1.1) * (D.cry ? D.cry[1] : 1)); }
         break;
       case 'alert':
         // it has seen him: it turns, and makes its noise, before it comes
@@ -540,11 +607,11 @@ export class Foe {
         const off = Math.abs(angDiff(this.yaw, face));
         let pick: Move | null = null;
         // (of a swarm, two at a time come in, and no two begin together)
-        if (this.cool <= 0 && (!D.bio || (Foes.lull <= 0 && (Foes.pressing[this.kind] ?? 0) < 2))) for (const m of D.moves) if (edge >= m.from && edge < m.to && off < m.arc && (this.own[m.id] ?? 0) <= 0 && !(round && m.drive) && (!m.can || m.can(this, h, nav))) { pick = m; break; }
+        if (this.cool <= 0 && (!(D.bio || D.turns) || (Foes.lull <= 0 && (Foes.pressing[this.kind] ?? 0) < 2))) for (const m of D.moves) if (edge >= m.from && edge < m.to && off < m.arc && (this.own[m.id] ?? 0) <= 0 && !(round && m.drive) && (!m.can || m.can(this, h, nav))) { pick = m; break; }
         if (pick) {
           this.state = 'attack'; this.st = 0; this.struck = false; this.hitAt = -1; this.move = pick; this.mark = 0; this.blocked = false;
           if (pick.own) this.own[pick.id] = pick.wind + pick.go + pick.own * R(0.85, 1.2);
-          if (D.bio) { Foes.pressing[this.kind] = (Foes.pressing[this.kind] ?? 0) + 1; Foes.lull = 0.45; }
+          if (D.bio || D.turns) { Foes.pressing[this.kind] = (Foes.pressing[this.kind] ?? 0) + 1; Foes.lull = 0.45; }
           pick.begin?.(this, h, nav);
           Sound.at(D.voice + '_attack', this.x, this.z, 0.85, R(0.92, 1.08));
         } else if (d > D.aggro * 2.4) this.state = 'idle';
@@ -822,7 +889,11 @@ const LAYS: Partial<Record<Kind, Partial<Record<Death, Lay>>>> = {
  * What lives in a level. A pack is a band and where it keeps: [x, z, how many small ones, how many big ones]. `edges`:
  * the level's ground ends in open drops, and what is thrown off it falls.
  */
-export interface SpawnTable { packs: Array<[number, number, number, number]>; small: Kind[]; big: Kind; edges?: boolean }
+export interface SpawnTable {
+  packs: Array<[number, number, number, number]>; small: Kind[]; big: Kind; edges?: boolean;
+  /** those that keep a post instead of running in a band: [what, x, z, the way it faces] (a kind that comes in a clutch stands in a ring about the spot) */
+  posts?: Array<[Kind, number, number, number]>;
+}
 /** What the Fray breeds (its level places the packs). Its ground ends in open air. */
 export const FRAY_BROOD: { small: Kind[]; big: Kind; edges: boolean } = { small: ['spinneret', 'tenter', 'distaff', 'spinneret', 'tenter'], big: 'tenter', edges: true };
 
@@ -870,6 +941,13 @@ export const Foes = {
         if (p) this.spawn(kind, p[0], p[1], R(TAU), nav);
       }
     }
+    for (const [kind, x, z, yaw] of table.posts ?? []) {
+      const K = KINDS[kind], many = K.brood ?? 1;
+      for (let j = 0; j < many; j++) {
+        const a = j * TAU / many + 0.6, d = many > 1 ? K.r * 2.6 : 0, p = this.ground(nav, x + Math.cos(a) * d, z + Math.sin(a) * d, K.girth ?? K.r);
+        if (p) this.spawn(kind, p[0], p[1], yaw + (many > 1 ? RS(0.6) : 0), nav);
+      }
+    }
   },
   update(dt: number, h: Target, nav: NavField): void {
     const L = this.list, P = this.pressing;
@@ -883,6 +961,7 @@ export const Foes = {
       if (!far) f.update(dt, h, nav, L);
       if (f.gone) { if (this.restless) this.graves.push({ kind: f.kind, x: f.okX ?? f.x, z: f.okZ ?? f.z, t: 0 }); f.dispose(); L.splice(i, 1); }
     }
+    Wardens.update(dt, h, nav);
     Debris.update(dt, nav);
     // what they keep off the ground, and the light their organs lay on it: the nearest of them get both
     const near = L.filter((q) => q.awake).sort((p, q) => Math.hypot(p.x - h.x, p.z - h.z) - Math.hypot(q.x - h.x, q.z - h.z));
