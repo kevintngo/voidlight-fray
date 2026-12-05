@@ -11,7 +11,8 @@ import { TEX, additive, alphaAdd, fxMat, patch, regMat, std, type Patch, type Te
 import { GLSL_NOISE } from '../engine/uniforms';
 import { Land } from '../world/land';
 
-const SETS = ['deckplate', 'hullplate', 'ceramic', 'cobble', 'flagstone', 'planks', 'rust', 'concrete', 'moss', 'ash', 'fused', 'mosaic', 'basalt', 'lavacrust', 'regolith', 'frostslate'] as const;
+const SETS = ['deckplate', 'hullplate', 'ceramic', 'cobble', 'flagstone', 'planks', 'rust', 'concrete', 'moss', 'ash', 'fused', 'mosaic', 'basalt', 'lavacrust', 'regolith', 'frostslate',
+  'snow', 'glacier', 'starfloor', 'ashlar', 'ribplate', 'bluecloth'] as const;
 const C = (r: number, g: number, b: number): Color => new Color(r, g, b);
 
 export async function loadSurfaces(aniso: number, onProgress: (p: number) => void): Promise<void> {
@@ -56,7 +57,7 @@ const OVER = { tMossC: { value: null as Texture | null }, tMossN: { value: null 
 // A floor has few texture units to spare once its own maps, the lights' shadow maps and the land's marks are counted,
 // so it reads the same soils from two stacked textures: colour (moss, ash, fused) and normal (moss, ash).
 const OVER_A = { tOverC: { value: null as DataArrayTexture | null }, tOverN: { value: null as DataArrayTexture | null } };
-function stack(texs: Texture[], srgb: boolean): DataArrayTexture {
+export function stack(texs: Texture[], srgb: boolean): DataArrayTexture {
   const img = (t: Texture): HTMLImageElement => t.image as HTMLImageElement;
   const w = Math.max(...texs.map((t) => img(t).width)), h = Math.max(...texs.map((t) => img(t).height)), row = w * 4;
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;

@@ -1,11 +1,11 @@
-// fal client: images (GPT Image 2.6 Sunburst), image-to-3D (Tripo H3.1), uploads, and a spend log.
+// fal client: images (GPT Image 2.6 Sunburst), image-to-3D (Tripo H3.5, or H3.1 where asked for), uploads, and a spend log.
 // Adapted from AnyScene's generate/fal.mjs.
 //
 // The key is read from FAL_KEY / FAL_API_KEY, or from a .env file in this folder or the one above it. It is never printed.
 //
 //   node tools/fal.mjs image  --out art/refs/thrall --prompt "..." [--variant sunburst] [--size square_hd] [--quality high]
 //                             [--refs url,url] [--transparent] [--n 1]
-//   node tools/fal.mjs 3d     --ref art/refs/thrall.json --out art/gen/thrall [--face-limit 60000] [--standard]
+//   node tools/fal.mjs 3d     --ref art/refs/thrall.json --out art/gen/thrall [--face-limit 60000] [--standard] [--tripo h3.1]
 //   node tools/fal.mjs upload --file path
 //   node tools/fal.mjs run    --endpoint a/b --input '{"k":1}' --out file.json [--est 0.2]
 //   node tools/fal.mjs spend
@@ -36,7 +36,10 @@ function findKey() {
 }
 const KEY = findKey();
 
-export const EST = { image: 0.25, tripo: 0.6, tripoStd: 0.3 };
+/** What a call costs, in dollars. Tripo, by version: [standard, detailed] geometry and textures both. */
+export const EST = { image: 0.25, tripo: { 'h3.5': [0.4, 0.65], 'h3.1': [0.3, 0.6] } };
+/** The Tripo model a mesh is made with unless it asks for another (`tripo` in the manifest, --tripo here). */
+export const TRIPO = 'h3.5';
 
 async function readSpend() {
   if (!existsSync(SPEND_LOG)) return [];
@@ -139,17 +142,28 @@ export async function image({ out, prompt, variant = 'sunburst', size = 'square_
   return manifest;
 }
 
-/** Image to 3D with Tripo H3.1. `ref` is an image manifest path or an image URL. Saves <out>/model.glb. */
-export async function model3d({ ref, out, faceLimit = null, standard = false, force = false, pick = 0 }) {
+/**
+ * Image to 3D with Tripo (`version`: 'h3.5' or 'h3.1'). `ref` is an image manifest path or an image URL. Saves <out>/model.glb.
+ * `views`: the same thing seen from its other sides, as { left, back, right } (each a manifest path or a URL; the later
+ * ones may be left out): the model is then made from all of them at once (Tripo's multiview), with `ref` as the front.
+ * A left view is taken from the thing's own left: a figure in it faces the left edge of the picture.
+ */
+export async function model3d({ ref, out, faceLimit = null, standard = false, force = false, pick = 0, version = TRIPO, views = null }) {
   out = resolve(REPO, out);
   if (!force && existsSync(join(out, 'model.glb'))) { console.log(`exists ${basename(out)}/model.glb (skipped)`); return JSON.parse(await readFile(join(out, 'result.json'), 'utf8')); }
-  const image_url = /^https?:/.test(ref) ? ref : JSON.parse(await readFile(resolve(REPO, ref), 'utf8')).files[pick].url;
-  const endpoint = 'tripo3d/h3.1/image-to-3d';
-  const input = standard
-    ? { image_url, pbr: true, texture: true, texture_quality: 'standard', geometry_quality: 'standard' }
-    : { image_url, pbr: true, texture: true, texture_quality: 'detailed', geometry_quality: 'detailed' };
+  const urlOf = async (r) => (/^https?:/.test(r) ? r : JSON.parse(await readFile(resolve(REPO, r), 'utf8')).files[pick].url);
+  const image_url = await urlOf(ref);
+  const sides = views ? await Promise.all(['left', 'back', 'right'].map((k) => (views[k] ? urlOf(views[k]) : ''))) : null;
+  // (Tripo takes them in a fixed order with none skipped: a back view cannot be sent without a left one)
+  while (sides?.length && !sides[sides.length - 1]) sides.pop();
+  if (sides?.some((u) => !u)) throw new Error('views go in order (front, left, back, right) with none skipped: a later view needs every one before it');
+  const multi = !!sides && sides.length > 0;
+  if (!EST.tripo[version]) throw new Error(`no such Tripo version: ${version} (${Object.keys(EST.tripo).join(', ')})`);
+  const endpoint = `tripo3d/${version}/${multi ? 'multiview-to-3d' : 'image-to-3d'}`;
+  // (the views go in a fixed order: front, left, back, right)
+  const input = { ...(multi ? { image_urls: [image_url, ...sides] } : { image_url }), pbr: true, texture: true, texture_quality: standard ? 'standard' : 'detailed', geometry_quality: standard ? 'standard' : 'detailed' };
   if (faceLimit) input.face_limit = Number(faceLimit);
-  const { result, request_id, seconds } = await run(endpoint, input, { est: standard ? EST.tripoStd : EST.tripo, meta: { kind: '3d', out: basename(out) }, pending: join(out, 'pending.json') });
+  const { result, request_id, seconds } = await run(endpoint, input, { est: EST.tripo[version][standard ? 0 : 1], meta: { kind: '3d', out: basename(out) }, pending: join(out, 'pending.json') });
   await mkdir(out, { recursive: true });
   const glb = result?.model_urls?.pbr_model?.url || result?.model_mesh?.url || JSON.stringify(result).match(/https:\/\/[^"]+?\.glb[^"]*/)?.[0];
   if (!glb) throw new Error('no GLB in response: ' + JSON.stringify(result).slice(0, 500));
@@ -175,7 +189,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       out: { type: 'string' }, prompt: { type: 'string' }, variant: { type: 'string', default: 'sunburst' },
       size: { type: 'string', default: 'square_hd' }, quality: { type: 'string', default: 'high' }, n: { type: 'string', default: '1' },
       refs: { type: 'string' }, transparent: { type: 'boolean' }, ref: { type: 'string' }, 'face-limit': { type: 'string' },
-      standard: { type: 'boolean' }, force: { type: 'boolean' }, file: { type: 'string' },
+      standard: { type: 'boolean' }, force: { type: 'boolean' }, file: { type: 'string' }, tripo: { type: 'string', default: TRIPO },
       endpoint: { type: 'string' }, input: { type: 'string' }, est: { type: 'string', default: '0' },
     },
   });
@@ -183,7 +197,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const need = (k) => { if (!a[k]) throw new Error(`--${k} is required`); return a[k]; };
   try {
     if (cmd === 'image') await image({ out: need('out'), prompt: need('prompt'), variant: a.variant, size: a.size, quality: a.quality, refs: a.refs ? a.refs.split(',') : null, transparent: a.transparent, n: +a.n, force: a.force });
-    else if (cmd === '3d') await model3d({ ref: need('ref'), out: need('out'), faceLimit: a['face-limit'], standard: a.standard, force: a.force });
+    else if (cmd === '3d') await model3d({ ref: need('ref'), out: need('out'), faceLimit: a['face-limit'], standard: a.standard, force: a.force, version: a.tripo });
     else if (cmd === 'upload') console.log(await upload(resolve(need('file'))));
     else if (cmd === 'run') {
       const { result } = await run(need('endpoint'), JSON.parse(a.input || '{}'), { est: +a.est, meta: { kind: 'run' } });
