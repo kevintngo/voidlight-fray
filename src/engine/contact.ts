@@ -21,6 +21,8 @@ export const OCC_U: { uOcc: IUniform<Vector4[]>; uOccDir: IUniform<Vector3> } = 
 
 /** occAt(p, n): the share of light left at p (world), on a surface facing n (world): x of all of it, y of what the sky gives. */
 export const OCC_PARS = /* glsl */ `
+#ifndef VD_OCC
+#define VD_OCC
 uniform vec4 uOcc[${OCC_N}]; uniform vec3 uOccDir;
 vec2 occAt(vec3 p, vec3 n){
   float k = 1., s = 1.;
@@ -34,10 +36,16 @@ vec2 occAt(vec3 p, vec3 n){
   }
   return vec2(k, s);
 }
+#endif
 `;
 
 let used = 0;
 export const Contact = {
+  /**
+   * Which way the light that matters comes from, where the key is not it (under a roof, the fires): a place sets it,
+   * of any length up to one (how far the dark leans that way); null, and it is the key's side of the sky.
+   */
+  lean: null as Vector3 | null,
   begin(): void { used = 0; },
   /** A sphere of radius r at (x, y, z). The nearest to the knight are put first; what does not fit is left out. */
   put(x: number, y: number, z: number, r: number): void {
@@ -45,6 +53,6 @@ export const Contact = {
   },
   end(): void {
     for (let i = used; i < OCC_N; i++) OCC_U.uOcc.value[i].set(0, -1000, 0, 0);
-    const d = OCC_U.uOccDir.value.copy(Lights.keyDir).multiplyScalar(0.5); d.y += 1; d.normalize();
+    const d = OCC_U.uOccDir.value; if (this.lean) d.copy(this.lean); else d.copy(Lights.keyDir).multiplyScalar(0.5); d.y += 1; d.normalize();
   },
 };

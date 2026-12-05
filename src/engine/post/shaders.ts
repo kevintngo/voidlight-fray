@@ -3,7 +3,7 @@
 // then depth of field, bloom, water on the lens and a filmic grade. The noisy passes run at half size and are filtered;
 // a last pass sharpens the picture up to the size of the screen.
 import { Color, Matrix4, Vector2, Vector3, Vector4, type IUniform } from 'three';
-import { GLSL_NOISE_TEX, GLSL_SKY, LENS, STORM, uNoise, uRes, uTime } from '../uniforms';
+import { GLSL_NOISE_TEX, GLSL_ROOF, GLSL_SKY, LENS, ROOF, STORM, uNoise, uRes, uTime } from '../uniforms';
 import { CAM, VIEW, VIEW_PROJ } from '../view';
 
 /** Real lights in the pool. The last few are held by the knight's spells (see `pin` in lights.ts). */
@@ -79,7 +79,7 @@ vec2 offPlane(vec3 A, vec2 uv){ vec3 d = A - uCamPos; float z = max(dot(d, uCamD
 export const FXU: U = Object.assign({ tScene: { value: null }, uFrame: { value: 0 }, uKnight: { value: new Vector4(0, -99, 0, 0) } }, CAMU);
 
 // ------------------------------------------------------------------ sky: the storm the land hangs under
-const SKY_U: U = { uCloud: STORM.uCloud, uKeyDir: STORM.uKeyDir, uSkyGlow: STORM.uSkyGlow, uFogCol: STORM.uFogCol, uFlash: STORM.uFlash, uFlashDir: STORM.uFlashDir };
+export const SKY_U: U = { uCloud: STORM.uCloud, uKeyDir: STORM.uKeyDir, uSkyGlow: STORM.uSkyGlow, uFogCol: STORM.uFogCol, uFlash: STORM.uFlash, uFlashDir: STORM.uFlashDir, uSky: STORM.uSky, tMoon: STORM.tMoon, tNeb: STORM.tNeb };
 export const SKYU: U = Object.assign({ uTime, uRes, uGain: { value: 1 }, uCamRight: CAMU.uCamRight, uCamUp: CAMU.uCamUp, uCamDir: CAMU.uCamDir, uTan: CAMU.uTan }, SKY_U);
 export const SKY_VS = 'void main(){ gl_Position = vec4(position.xy, 1., 1.); }';
 export const SKY_FS = /* glsl */ `
@@ -134,17 +134,17 @@ void main(){
 }`;
 
 // ------------------------------------------------------------------ reflections: wet rock, standing water (half size)
-export const SSRU: U = Object.assign({ tScene: { value: null }, tFx: { value: null }, tNorm: { value: null }, uSSR: { value: 20 } }, CAMU, SKY_U);
+export const SSRU: U = Object.assign({ tScene: { value: null }, tFx: { value: null }, tNorm: { value: null }, uSSR: { value: 20 }, uRoofA: ROOF.uRoofA, uRoofB: ROOF.uRoofB, uRoofCol: ROOF.uRoofCol }, CAMU, SKY_U);
 export const SSR_FS = /* glsl */ `${GLSL_CAM}${GLSL_GBUF}
-uniform sampler2D tScene, tFx; uniform int uSSR;
-${GLSL_SKY}
+uniform sampler2D tScene, tFx; uniform int uSSR; uniform vec3 uRoofCol;
+${GLSL_SKY}${GLSL_ROOF}
 void main(){
   float refl = sat(1. - texture2D(tScene, vUv).a), d = texture2D(tDepth, texel(vUv)).x;
   if (refl < .012 || d > .99999){ gl_FragColor = vec4(0.); return; }
   float z0 = linZ(d), rough; vec3 P = eyeAt(vUv, z0), V = normalize(P), N = eyeNormal(vUv, P, z0, rough);
   // no wet surface is a mirror: each ray leaves a little off the true way, the more the rougher it is, and the filter
   // that follows gathers sixteen of them
-  float jit = b16(gl_FragCoord.xy), ja = fract(jit*7.31 + .37)*6.2831853, jr = rough*rough*sqrt(jit)*1.6;
+  float jit = b16(gl_FragCoord.xy), ja = fract(jit*7.31 + .37)*6.2831853, jr = min(rough*rough*sqrt(jit)*1.6, .12);
   vec3 T1 = normalize(cross(N, abs(N.y) < .9 ? vec3(0., 1., 0.) : vec3(1., 0., 0.))), T2 = cross(N, T1);
   vec3 R = reflect(V, normalize(N + (T1*cos(ja) + T2*sin(ja))*jr)); if (dot(R, N) < .02) R = normalize(R + N*(.04 - dot(R, N)));
   float tmax = min(70., z0*3. + 10.), t0 = 0., hit = 0., behind = 0.; vec2 huv = vUv;
@@ -163,7 +163,12 @@ void main(){
     t0 = t; }
   // what no ray found on the screen is the sky's to give: the storm itself lies in every pool
   vec3 rc = stormSky(uCamRight*R.x + uCamUp*R.y + uCamDir*R.z)*(1. - .7*behind);
-  if (hit > 0.){ vec4 fx = texture2D(tFx, huv); vec3 hc = min(max(texture2D(tScene, huv).rgb*fx.a + fx.rgb, 0.), vec3(14.));
+  // (under a roof there is no sky to give: what a ray does not find there is the dark of the hall)
+  rc = mix(rc, uRoofCol, roofed(uCamPos + uCamRight*P.x + uCamUp*P.y + uCamDir*P.z));
+  if (hit > 0.){ vec4 fx = texture2D(tFx, huv); vec3 hc = max(texture2D(tScene, huv).rgb*fx.a + fx.rgb, 0.);
+    // (one ray in sixteen that finds a flame is a spark on the floor, not the flame's reflection: the rougher the floor,
+    // the less of a bright thing any one ray may bring back)
+    float hl = max(hc.r, max(hc.g, hc.b)); hc *= min(1., mix(14., 1.4, smoothstep(.05, .32, rough))/max(hl, 1e-4));
     vec2 e = smoothstep(vec2(0.), vec2(.07), huv)*smoothstep(vec2(1.), vec2(.93), huv); rc = mix(rc, hc, e.x*e.y); }
   gl_FragColor = vec4(rc, 1.);
 }`;
@@ -185,13 +190,20 @@ export const VOLU: U = Object.assign({
   uMistB: { value: [new Color(0, 0, 0), new Color(0, 0, 0), new Color(0, 0, 0), new Color(0, 0, 0)] },
   /** the key light's shadow map, and what carries a world point into it */
   tShadow: { value: null }, uShadowMat: { value: new Matrix4() }, uShadowOn: { value: 0 },
+  /**
+   * Under a roof the air is still and holds its dust: what of the key's light comes in through a breach or a door
+   * shows in it as a shaft. x: how many times over the key lights the air there (0: as anywhere); y: the height by which
+   * that has died away (the roof's own height: over it the air is the night's again).
+   */
+  uShaft: { value: new Vector2(0, 0) }, uRoofA: ROOF.uRoofA, uRoofB: ROOF.uRoofB,
   uVolN: { value: 20 }, tNoise: uNoise,
   uKeyDir: STORM.uKeyDir, uKeyCol: STORM.uKeyCol, uFogCol: STORM.uFogCol, uFlash: STORM.uFlash, uFlashDir: STORM.uFlashDir, uDrift: STORM.uDrift, uRain: STORM.uRain,
 }, CAMU);
 export const VOL_FS = /* glsl */ `${GLSL_CAM}
 uniform vec3 uMistCol, uKeyDir, uKeyCol, uFogCol, uFlashDir; uniform float uDensity, uMist, uFog, uFogY, uShadowOn, uRain; uniform vec4 uFlash; uniform vec2 uDrift; uniform int uVolN;
 uniform vec4 uPL[${POOL_N}]; uniform vec3 uPLc[${POOL_N}];
-uniform float uGround; uniform sampler2D tFieldA, tFieldB; uniform vec4 uFieldRect; uniform vec3 uMistB[4];
+uniform float uGround; uniform sampler2D tFieldA, tFieldB; uniform vec4 uFieldRect; uniform vec3 uMistB[4]; uniform vec2 uShaft;
+${GLSL_ROOF}
 uniform highp sampler2DShadow tShadow; uniform mat4 uShadowMat;
 ${GLSL_NOISE_TEX}
 /* how much of what a drop or a bead of mist scatters goes this way (1 on the whole) */
@@ -225,6 +237,7 @@ void main(){
     if (uShadowOn > .5 && t < 110.){ vec4 sc = uShadowMat*vec4(p, 1.); vec3 s3 = sc.xyz/sc.w;
       if (s3.x > 0. && s3.x < 1. && s3.y > 0. && s3.y < 1. && s3.z < 1.) sh = texture(tShadow, vec3(s3.xy, s3.z - .0015)); }
     float a = 1. - exp(-dens*dt);
+    if (uShaft.x > 0. && sh > 0. && p.y < uShaft.y) sh *= 1. + uShaft.x*roofed(p)*smoothstep(uShaft.y, uShaft.y - 6., p.y);
     S += T*((uFogCol + uKeyCol*phK*sh + uFlash.rgb*phF*.45)*a + own*dt); T *= 1. - a;
   }
   // and past where the walk ends, the rest is one even haze
@@ -349,9 +362,11 @@ export const GRADEU: U = Object.assign({
   uLens: { value: 0.3 },
   /** how strongly bright lights streak across the picture, and how far the colours part toward its edge */
   uStreak: { value: 0.35 }, uCA: { value: 0.012 },
+  /** a place's own look: how much of its colour the picture keeps (1 all of it), and how hard its tones are set against one another (1 as they come) */
+  uLook: { value: new Vector2(1, 1) },
 }, CAMU);
 export const GRADE_FS = /* glsl */ `${GLSL_CAM}
-uniform sampler2D tColor, tBloom, tD0, tD1, tDof, tStreak, tRain; uniform float uExposure, uBloom, uVig, uFade, uHurt, uLens, uStreak, uCA; uniform vec3 uAccent, uShade;
+uniform sampler2D tColor, tBloom, tD0, tD1, tDof, tStreak, tRain; uniform float uExposure, uBloom, uVig, uFade, uHurt, uLens, uStreak, uCA; uniform vec3 uAccent, uShade; uniform vec2 uLook;
 vec3 aces(vec3 x){ return clamp((x*(2.51*x + .03))/(x*(2.43*x + .59) + .14), 0., 1.); }
 float lh(vec2 p){ vec3 q = fract(vec3(p.xyx)*vec3(.1031, .1030, .0973)); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y)*q.z); }
 // Water on the glass: beads that swell where they land and dry off, and heavier ones that crawl down in fits, each
@@ -392,6 +407,8 @@ void main(){
   col += uShade*(1. - smoothstep(0., .3, l));                    // and leans cold
   col *= mix(vec3(1.), vec3(1.05, 1., .94), smoothstep(.35, 1., l));               // the lit leans warm
   col += uAccent*.01*smoothstep(.02, .2, l)*(1. - smoothstep(.2, .6, l));
+  // the place's own look (its tones are set apart about a middle grey, and nothing is crushed to black for it)
+  { float l2 = dot(col, vec3(.2126, .7152, .0722)); col = mix(vec3(l2), col, uLook.x); col = .18*pow(max(col, 0.)/.18, vec3(uLook.y)); }
   float rim = length(q*vec2(1., 1.18)); col *= mix(1. - uVig, 1., smoothstep(.95, .25, rim));
   // and its edge closes in red while the rest of it loses a little of its colour
   col = mix(col, vec3(l)*vec3(1.06, .9, .88), uHurt*.3); col = mix(col, col*vec3(1.25, .22, .16) + vec3(.05, 0., 0.), smoothstep(.3, .82, rim)*uHurt*.85);

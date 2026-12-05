@@ -1,11 +1,13 @@
-// The hero: the Star-Knight, or Vesper (HEROES). The body is a generated model rigged and skinned in Blender
+// The hero: the Star-Knight, Vesper or Mira (HEROES). The body is a generated model rigged and skinned in Blender
 // (tools/blender/rig-knight.py); its joints are axis-aligned at rest, so keyed moves drive them with plain rotations.
 // Standing, walking and running are motion capture carried onto that rig (tools/blender/knight-moves.py), blended by
 // speed and stride; a spell may play a capture of its own through its cast (Ability.mocap).
 // The blows of the great sword are capture too: both hands on the hilt, the off hand held to it by its own arm's reach
 // (the capture was made on other bones than these, and a hand that wanders off a hilt is seen at once).
+// A hero whose rig has fingers closes them on the hilt, and lets the wrist take part of the blade's turn (hands.ts); one
+// whose rig has cloth hanging free has it swung (cloth.ts).
 // The blade is the one light the hero carries.
-import { Group, Matrix4, Quaternion, Vector3, type Bone, type MeshStandardMaterial, type Object3D, type SkinnedMesh, type Texture } from 'three';
+import { BackSide, DoubleSide, Euler, Group, Matrix4, Quaternion, Vector3, type Bone, type MeshStandardMaterial, type Object3D, type SkinnedMesh, type Texture } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { R, RS, TAU, angDamp, clamp, damp, lerp, sat } from '../core/math';
 import { Sound } from '../audio/sound';
@@ -25,6 +27,8 @@ import { aegisStruck, sheenPatch, uSheen } from '../vfx/aegis';
 import { VFX, type Fx } from '../vfx/stage';
 import { ABILITIES, type Ability, type Mocap } from './abilities';
 import { Loadout } from './loadout';
+import { Cloth, type ClothMeta } from './cloth';
+import { Hands } from './hands';
 import { AIR_BLOW, BLOW, CLIPS, blowAt } from './clips';
 import { Trail } from './trail';
 import { C, CARRY, GUARD, NCH, sample, toPose, type Clip } from './pose';
@@ -48,15 +52,21 @@ export interface HeroIntent {
   tx: number; tz: number;
 }
 
-interface KnightMeta { height: number; joints: Record<string, [number, number, number]> }
+interface KnightMeta { height: number; joints: Record<string, [number, number, number]>; fingers?: string[]; cloth?: ClothMeta }
 const BASE = import.meta.env.BASE_URL + 'assets/hero/';
+/**
+ * pool: how much of the blade's own light there is (1 as it was made, for a dark wet town). A place sets it: on moonlit
+ * snow the full pool is a lamp held to the ground, and it puts out the hero's own shadow.
+ */
+export const BLADE = { pool: 1 };
 let MODEL: Group | null = null, META: KnightMeta | null = null;
 
-/** The heroes there are to play. `blade` is the model carried; `glow` the colour of its light. */
-export interface HeroKind { id: string; name: string; blurb: string; blade: string; glow: readonly [number, number, number]; metal: number }
+/** The heroes there are to play. `blade` is the model carried (`slim`: cut that much narrower, for a smaller hand); `glow` the colour of its light. */
+export interface HeroKind { id: string; name: string; blurb: string; blade: string; glow: readonly [number, number, number]; metal: number; slim?: number }
 export const HEROES: Record<string, HeroKind> = {
   knight: { id: 'knight', name: 'Star-Knight', blurb: 'The last watch of a dead ship. Gunmetal, and an ember blade.', blade: 'blade', glow: [1, 0.49, 0.16], metal: 0.6 },
   vesper: { id: 'vesper', name: 'Vesper', blurb: 'A duelist out of the reef-stars. Ivory, crimson and gold, and a blade of cold light.', blade: 'sabre', glow: [0.25, 0.78, 1], metal: 0.45 },
+  mira: { id: 'mira', name: 'Mira', blurb: 'A sister of the same watch. The same gunmetal and ragged blue, and a lighter hand on the ember blade.', blade: 'blade', glow: [1, 0.49, 0.16], metal: 0.6, slim: 0.72 },
 };
 let KIND: HeroKind = HEROES.knight;
 
@@ -101,6 +111,9 @@ export async function loadHero(aniso: number, id = 'knight'): Promise<void> {
     me.castShadow = me.receiveShadow = true; me.frustumCulled = false;
     const m = me.material as MeshStandardMaterial;
     m.metalness = KIND.metal; m.envMapIntensity = 0.5;
+    // a made model's cloth is a sheet with one face, and its plates do not all meet: seen from the other side they were
+    // not there, and the snow behind showed through the body in slits. Both faces are drawn (its shadow as before).
+    m.side = DoubleSide; m.shadowSide = BackSide;
     for (const t of [m.map, m.normalMap, m.roughnessMap, m.emissiveMap] as (Texture | null)[]) if (t) { t.anisotropy = aniso; t.needsUpdate = true; }
     if (m.emissiveMap) { m.emissive.setRGB(1, 1, 1); m.emissiveIntensity = 3; }
     // out in the rain like everything else: wet, and edged with the storm's light
@@ -114,6 +127,8 @@ const _v1 = new Vector3(), _v2 = new Vector3(), _q1 = new Quaternion(), _q0 = ne
 const _S = new Vector3(), _T = new Vector3(), _d = new Vector3(), _n = new Vector3(), _u = new Vector3(), _f = new Vector3(), _rA = new Vector3();
 const _xL = new Vector3(), _yL = new Vector3(), _zL = new Vector3(), _xW = new Vector3(), _yW = new Vector3(), _zW = new Vector3();
 const _mW = new Matrix4(), _mL = new Matrix4(), _qW = new Quaternion(), _qP = new Quaternion();
+const _e = new Euler(), _qX = new Quaternion(), _qB = new Quaternion(), _qG = new Quaternion(), _ax = new Vector3();
+const HILT = new Vector3(0, 0, 1);
 const REST = toPose(GUARD);
 /** A jump: the speed it leaves the ground at (m/s) and what brings it back (m/s2): a little over a metre up, 0.7 s in the air. */
 const JUMP_V = 7.5, GRAV = 21.5;
@@ -121,6 +136,10 @@ const JUMP_V = 7.5, GRAV = 21.5;
 const BLOW_CAP: Mocap[] = BLOW.map((b) => ({ move: b.move, at: (t: number) => blowAt(b, t), fade: 0.1, two: true }));
 /** Where on the hilt the off hand closes (the blade's own frame: z runs along it, the sword hand is at 0), and where in a hand its palm is. */
 const GRIP_Z = -0.125, PALM = new Vector3(0, -0.06, 0.02);
+/** A hilt's radius, for fingers to close round (m), and how far closed a hand is that holds one (0: open, 1: a fist). */
+const HILT_R = 0.044, HOLD = 0.6;
+/** How much of the captured stride's arm swing the sword arm takes, and the most a wrist turns toward a blade's line (radians, at 45 degrees off it). */
+const SWING = 0.5, WRIST = 0.55;
 /** The stretch of blade that leaves a trail: from just past the guard to the tip. */
 const EDGE0 = 0.36, EDGE1 = 1.28;
 /** Rain thrown off a swung blade is this colour (the storm's key on water), not the blade's. */
@@ -181,6 +200,12 @@ export class Hero {
   /** how far the off hand has closed on the hilt (0..1) */
   private two = 0;
   private trail = new Trail(); private edge = new Vector3(); private edgeSet = false; private bit = false;
+  /** fingers and cloth, where the rig has them; where a hilt lies in each hand; and the free hand as it is now: curl, fan, thumb */
+  private hands: Hands | null = null; private cloth: Cloth | null = null;
+  private palmL = PALM; private hold: Quaternion | null = null;
+  private fc = 0.3; private ff = 0.6; private ft = 0.4; private lx = 0; private lz = 0;
+  /** the line the blade is carried on when nothing is keyed: its pitch below level, and its turn out to the side */
+  private carryX = 0.62; private carryY = CARRY.blY!;
   private bladeLight: LightSrc;
   private fill: LightSrc;
 
@@ -198,10 +223,18 @@ export class Hero {
     this.hipY = b.hips.position.y; this.jb = JOINTS.map((n) => b[n]);
     // the blade rides in the sword hand, grip at the palm
     const blade = new Group(); blade.name = 'blade'; blade.rotation.order = 'YXZ'; blade.position.set(0, -0.06, 0.02);
+    const slim = KIND.slim ?? 1; let mount: Object3D = b.handR;
+    if (META.fingers) {
+      // a hand with fingers holds the hilt where a closed hand would: in the crook of the fingers, across the palm
+      const hands = this.hands = new Hands(b, META), g = hands.grip(1, HILT_R * slim);
+      mount = new Group(); mount.position.copy(g.at); mount.quaternion.copy(g.q); b.handR.add(mount); blade.position.set(0, 0, 0);
+      this.hold = g.q; this.palmL = hands.grip(0, HILT_R * slim).at;
+    }
+    if (META.cloth) this.cloth = new Cloth(b, { joints: J, cloth: META.cloth });
     for (const part of ASSETS[KIND.blade].parts) if (!(part.mat.userData.patches as Array<{ key: string }> | undefined)?.some((q) => q.key === 'sheen')) patch(part.mat, sheenPatch);
     // (the blade stands in the key's light and not in its own: SELF_LAYER)
-    const sword = instance(KIND.blade, 0, 0, 0); sword.traverse((o) => { o.castShadow = true; o.layers.set(SELF_LAYER); });
-    blade.add(sword); b.handR.add(blade); b.blade = blade;
+    const sword = instance(KIND.blade, 0, 0, 0, 0, slim, slim, 1); sword.traverse((o) => { o.castShadow = true; o.layers.set(SELF_LAYER); });
+    blade.add(sword); mount.add(blade); b.blade = blade;
     this.bladeLight = Lights.add(0, 1, 0, KIND.glow[0], KIND.glow[1] * 1.06, KIND.glow[2] * 1.25, 3.4, 5.5, 0.14);
     // it is the brightest thing near the knight, so it is the light that throws shadows: the knight's own away from
     // the blade, and that of whatever comes within its reach (where no showpiece has a better claim: see Lights)
@@ -213,6 +246,7 @@ export class Hero {
   place(x: number, z: number, yaw = 0, y = 0): void {
     this.x = x; this.z = z; this.y = y; this.yaw = yaw; this.vx = this.vz = 0; this.okX = x; this.okZ = z;
     this.root.position.set(x, y, z); this.root.rotation.y = yaw; this.root.updateMatrixWorld(true);
+    this.cloth?.reset();
   }
   // ---------------------------------------------------------------- actions
   private play(c: Clip): void { this.clip = c; this.from.set(this.cur); }
@@ -274,6 +308,12 @@ export class Hero {
   }
   /** While the Aegis stands, how far out nothing can come. */
   get ward(): number { return this.aegis > 0 ? 1.85 : 0; }
+  /** Where the knight's legs are, for whatever they wade through: each ankle, each knee and the hips (x, y, z of each); nothing while the knight is not there. */
+  legs(out: number[]): void {
+    out.length = 0;
+    if (this.hide) return;
+    for (const n of ['footL', 'footR', 'shinL', 'shinR', 'hips']) { const e = this.b[n].matrixWorld.elements; out.push(e[12], e[13], e[14]); }
+  }
   /** What the knight keeps off the ground: each foot, and the body over them. */
   shade(): void {
     if (this.hide) return;
@@ -384,7 +424,7 @@ export class Hero {
    * the arm's own frame be read straight off where its forearm hangs.
    */
   private grip(arm: Object3D, fore: Object3D, hand: Object3D, T: Vector3, pole: Vector3, w: number): void {
-    const a = _rA.copy(fore.position).length(), b = _v2.copy(hand.position).add(PALM).length();
+    const a = _rA.copy(fore.position).length(), b = _v2.copy(hand.position).add(this.palmL).length();
     _rA.divideScalar(a);
     _S.setFromMatrixPosition(arm.matrixWorld);
     const len = _d.subVectors(T, _S).length(), dist = clamp(len, Math.abs(a - b) + 0.03, (a + b) * 0.992);
@@ -405,6 +445,23 @@ export class Hero {
     arm.quaternion.slerp(_qP.multiply(_qW), w);
     fore.quaternion.slerp(_q0.setFromAxisAngle(_xL, -Math.acos(uf)), w);
     arm.updateMatrixWorld(true);
+  }
+  /** The fingers: the sword hand closed on its hilt; the free hand as what the hero is doing leaves it. */
+  private fingers(dt: number): void {
+    const hands = this.hands; if (!hands) return;
+    const S = this.state, t = uTime.value, run = this.run, m = this.move;
+    // loose at a stand, closing from the little finger; a fist as the pace picks up; thrown open by a spell or a fall
+    let curl = 0.42 + 0.33 * run + 0.025 * Math.sin(t * 0.9), fan = 0.45 - 0.3 * run, thumb = 0.45 + 0.3 * run, k = 9;
+    if (this.air) { curl = 0.2; fan = 1.05; thumb = 0.15; }
+    if (S === 'cast') { curl = 0.07; fan = 1.25; thumb = 0.02; k = 16; }
+    else if (S === 'attack') { curl = 0.72; fan = 0.1; thumb = 0.85; k = 18; }
+    else if (S === 'hurt') { curl = 0.9; fan = 0; thumb = 0.95; k = 26; }
+    const two = this.two;
+    curl = lerp(curl, HOLD, two); fan = lerp(fan, 0.15, two); thumb = lerp(thumb, 0.95, two);
+    this.fc = damp(this.fc, curl, k, dt); this.ff = damp(this.ff, fan, k, dt); this.ft = damp(this.ft, thumb, k, dt);
+    // (an easy hand closes from the little finger; a fist is closed all across)
+    hands.set(0, this.fc, this.ff, this.ft, 0.12 + 0.45 * (1 - run) * (1 - two) * (1 - m * 0.3));
+    hands.set(1, HOLD + (S === 'attack' ? 0.05 : 0), 0.15, 0.95, 0.15);
   }
   private animate(dt: number): void {
     const b = this.b, t = uTime.value, st = this.st, S = this.state, P = this.tgt, Q = this.cur, M = MOVES!;
@@ -462,7 +519,8 @@ export class Hero {
       const lean = Math.atan2(_v1.z, _v1.y);
       P[C.aRx] = CARRY.aRx! + 0.22 * run + 0.07 * sway; P[C.aRz] = CARRY.aRz! + 0.05 * run;
       P[C.fRx] = CARRY.fRx! - 0.42 * run + 0.04 * bob + Math.sin(t * 1.3) * 0.012;
-      P[C.blX] = 0.62 - 0.2 * run + 0.03 * bob - (lean + P[C.aRx] + P[C.fRx]); P[C.blY] = CARRY.blY! + 0.05 * sway;
+      this.carryX = 0.62 - 0.2 * run + 0.03 * bob; this.carryY = CARRY.blY! + 0.05 * sway;
+      P[C.blX] = this.carryX - (lean + P[C.aRx] + P[C.fRx]); P[C.blY] = this.carryY;
       P[C.headY] = 0;
       if (mw > 0) { P[C.blX] = lerp(P[C.blX], this.capBlade, mw); P[C.blY] = lerp(P[C.blY], 0, mw); k = 40; }
     }
@@ -476,24 +534,53 @@ export class Hero {
     b.hips.rotation.set(Q[C.hipsX], Q[C.hipsY], 0);
     b.torso.rotation.set(Q[C.torX], Q[C.torY], Q[C.torZ]); b.head.rotation.set(Q[C.headX], Q[C.headY], 0);
     b.armL.rotation.set(Q[C.aLx], Q[C.aLy], Q[C.aLz]); b.foreL.rotation.set(Q[C.fLx], 0, 0); b.handL.rotation.set(Q[C.hLx], 0, 0);
-    b.armR.rotation.set(Q[C.aRx], Q[C.aRy], Q[C.aRz]); b.foreR.rotation.set(Q[C.fRx], 0, 0); b.blade.rotation.set(Q[C.blX], Q[C.blY], 0);
+    b.armR.rotation.set(Q[C.aRx], Q[C.aRy], Q[C.aRz]); b.foreR.rotation.set(Q[C.fRx], 0, 0); b.handR.quaternion.identity();
     b.legL.rotation.set(Q[C.lLx], 0, Q[C.lLz]); b.shinL.rotation.set(Q[C.sLx], 0, 0);
     b.legR.rotation.set(Q[C.lRx], 0, Q[C.lRz]); b.shinR.rotation.set(Q[C.sRx], 0, 0);
     // feet stay nearer level than the legs that carry them (and dead level when a clip plants them)
     b.footL.rotation.set(-(Q[C.lLx] + Q[C.sLx]) * Q[C.flat], 0, 0); b.footR.rotation.set(-(Q[C.lRx] + Q[C.sRx]) * Q[C.flat], 0, 0);
-    // ...and under whatever of that is keyed, the captured gait (the sword arm is always keyed: it has the blade to mind)
+    // ...and under whatever of that is keyed, the captured gait. The sword arm has the blade to mind: it keeps its keyed
+    // carry, and takes only a share of the captured swing as the pace picks up, so that it works with the stride and
+    // does not hang dead beside it (its hand is given to the blade below)
+    const free = (1 - cw) * (1 - mw), swing = free * m * SWING;
     if (own > 0.001) {
       const jb = this.jb;
       for (let j = 0; j < NJ; j++) {
-        const arm = j >= SWORD_ARM && j < SWORD_ARM + 3;
-        if (arm && mw <= 0) continue;
+        const arm = j >= SWORD_ARM && j < SWORD_ARM + 3, w = !arm ? own : j < SWORD_ARM + 2 ? Math.max(mw, swing) : mw;
+        if (w <= 0) continue;
         const o = j * 4, l = Math.hypot(mq[o], mq[o + 1], mq[o + 2], mq[o + 3]) || 1;
-        jb[j].quaternion.slerp(_q1.set(mq[o] / l, mq[o + 1] / l, mq[o + 2] / l, mq[o + 3] / l), arm ? mw : own);
+        jb[j].quaternion.slerp(_q1.set(mq[o] / l, mq[o + 1] / l, mq[o + 2] / l, mq[o + 3] / l), w);
       }
     }
+    this.fingers(dt);
     this.root.position.set(this.x, this.y + this.lift, this.z); this.root.rotation.y = this.yaw + this.spin;
     this.pivot.rotation.set(this.pitch, 0, this.roll); this.root.visible = !this.hide;
     this.root.updateMatrixWorld(true);
+    // the blade. A keyed move says how it lies in the fist (blX, blY); with nothing keyed it is held to a line of its own
+    // in the world, low and ahead, whatever the arm that carries it is doing. `_qX`: its turn out of the hand's frame
+    const hold = this.hold;
+    _qX.setFromEuler(_e.set(Q[C.blX], Q[C.blY], 0, 'YXZ'));
+    if (hold) _qX.premultiply(hold).multiply(_qG.copy(hold).invert());
+    if (free > 0.001) {
+      this.root.getWorldQuaternion(_qB).multiply(_q0.setFromEuler(_e.set(this.carryX, this.carryY, 0, 'YXZ')));
+      if (hold) _qB.multiply(_qG.copy(hold).invert());
+      b.handR.getWorldQuaternion(_qW).invert();
+      _qX.slerp(_qW.multiply(_qB), free);
+    }
+    if (hold) {
+      // fingers closed on a hilt: the wrist gives what a wrist can toward where the hilt has to lie (either way up: a
+      // fist holds a hilt the same turned end for end), and the hilt lies across the palm for the rest
+      _v1.copy(HILT).applyQuaternion(hold); _v2.copy(_v1).applyQuaternion(_qX);
+      const dot = _v1.dot(_v2); if (dot < 0) _v2.negate();
+      const phi = Math.acos(Math.min(1, Math.abs(dot)));
+      _ax.crossVectors(_v1, _v2);
+      if (_ax.lengthSq() > 1e-8) {
+        _qW.setFromAxisAngle(_ax.normalize(), WRIST * Math.sin(2 * phi));
+        b.handR.quaternion.multiply(_qW); _qX.premultiply(_qW.invert());
+      }
+      b.blade.quaternion.copy(_qG.copy(hold).invert()).multiply(_qX).multiply(hold);
+    } else b.blade.quaternion.copy(_qX);
+    b.handR.updateMatrixWorld(true);
     // both hands on the hilt: the off hand is brought to it, elbow down and out to its own side
     const two = this.two = damp(this.two, mc?.two ? 1 : 0, mc?.two ? 20 : 9, dt), gw = two * sat(mw * 1.4);
     if (gw > 0.002) {
@@ -520,11 +607,16 @@ export class Hero {
       if (!this.bit && st > B.wind + 0.03 && _v2.y < this.y + 0.3) { this.bit = true; this.splash(_v2.x, _v2.z, B.heavy ? 1.3 : 0.9); Sound.at('step', _v2.x, _v2.z, 0.7, R(0.6, 0.7)); }
     }
     this.trail.update(t);
+    // cloth hangs from where the body now is (hung afresh if the hero was moved outright: a blink is not a gust)
+    if (this.cloth) {
+      if (Math.hypot(this.x - this.lx, this.z - this.lz) > 2.5) this.cloth.reset();
+      this.lx = this.x; this.lz = this.z; this.cloth.update(dt);
+    }
     // the blade's small pool of light
     const hum = 1 + 0.1 * Math.sin(t * 43);
     b.blade.localToWorld(_v1.set(0, 0, 0.6));
     const bl = this.bladeLight; bl.x = _v1.x; bl.y = clamp(_v1.y + 0.15, this.y + this.lift + 0.4, this.y + this.lift + 2); bl.z = _v1.z;
-    bl.i = this.hide ? 0 : 3.4 * hum + this.flare;
+    bl.i = this.hide ? 0 : 3.4 * hum * BLADE.pool + this.flare;
     LAMP.at.value.set(bl.x, bl.y, bl.z, bl.i * 0.45); LAMP.col.value.setRGB(bl.r, bl.g, bl.b);
     const fl = this.fill; fl.x = this.x - CAM.fwd.x * 1.7 + CAM.right.x * 0.9; fl.y = this.y + this.lift + 2.2; fl.z = this.z - CAM.fwd.z * 1.7 + CAM.right.z * 0.9;
   }

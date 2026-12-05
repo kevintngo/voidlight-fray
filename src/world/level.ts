@@ -4,6 +4,8 @@ import { FRAY_BROOD } from '../foes/foes';
 import type { Hero } from '../hero/hero';
 import { FRAY_PACKS, buildFray, frayFloor, updateFray } from './fray/fray';
 import type { NavField } from './nav';
+import { VIGIL_MODELS } from './vigil/props';
+import { VIGIL_PACKS, buildVigil, updateVigil, vigilFloor } from './vigil/vigil';
 
 export interface LevelResult { nav: NavField; start: { x: number; z: number; yaw: number } }
 export interface Level {
@@ -34,4 +36,5 @@ const FRAY_MODELS = (
 
 export const LEVELS: Record<string, Level> = {
   fray: { id: 'fray', name: 'The Fray', blurb: 'Open ground under a storm: glowing meadow, boneyard, cinder reach, crystal shelf. Everything here is alive, large, and hungry.', build: buildFray, spawns: { packs: FRAY_PACKS, ...FRAY_BROOD }, update: updateFray, floor: frayFloor, bed: 'fray_ambience', room: 0.45, models: FRAY_MODELS },
+  vigil: { id: 'vigil', name: 'The Vigil', blurb: 'A temple on a mountain, under a full moon. Snow on the road up to it; inside, a nave, a gate, and the round hall where the road ends.', build: buildVigil, spawns: { packs: VIGIL_PACKS, ...FRAY_BROOD }, update: updateVigil, floor: vigilFloor, bed: 'fray_ambience', room: 0.5, models: VIGIL_MODELS },
 };

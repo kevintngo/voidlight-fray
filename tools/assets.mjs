@@ -1,7 +1,12 @@
 // Concept image -> 3D model -> game-ready GLB, for everything listed in art/manifest.json.
 //
 //   node tools/assets.mjs concept [id ...]   art/refs/<id>_0.png            (GPT Image 2.6 Sunburst, paid)
-//   node tools/assets.mjs model   [id ...]   art/gen/<id>/model.glb         (Tripo H3.1 image-to-3D, paid)
+//                                            (an asset with "from": <image url> is drawn from that picture: an edit)
+//   node tools/assets.mjs views   [id ...]   art/refs/<id>-back_0.png, -left, -right: the other three sides of an asset that
+//                                            has "views" in the manifest, each drawn from its concept image (paid)
+//   node tools/assets.mjs model   [id ...]   art/gen/<id>/model.glb         (Tripo H3.5 image-to-3D, paid; from all four sides
+//                                            at once where the other three have been drawn. An asset whose manifest entry
+//                                            says "tripo": "h3.1" is made with that one instead)
 //   node tools/assets.mjs finish  [id ...]   public/assets/models/<id>.glb  (real size, origin on the ground, emissive map,
 //                                            WebP textures, triangle budget, Meshopt) and public/assets/models/index.json
 //   node tools/assets.mjs hero [id]          public/assets/hero/<id>.glb    (Blender rigs and skins a hero's model:
@@ -42,11 +47,12 @@ const rotY = (deg) => { const a = deg * Math.PI / 180, c = Math.cos(a), s = Math
 const triCount = (doc) => doc.getRoot().listMeshes().reduce((t, me) => t + me.listPrimitives().reduce((q, p) => q + (p.getIndices()?.getCount() ?? p.getAttribute('POSITION').getCount()) / 3, 0), 0);
 
 // Which hues of the base colour are lights. [hue from, hue to, min saturation, min value]
-const GLOW = { amber: [14, 58, 0.5, 0.7], teal: [128, 205, 0.24, 0.42], cold: [185, 240, 0.3, 0.5], violet: [255, 320, 0.4, 0.45], red: [345, 372, 0.6, 0.55] };
+// (`ember`: the same fire seen small and deep-set, as in the slit of a visor: taken darker, and however little of it there is)
+const GLOW = { amber: [14, 58, 0.5, 0.7], ember: [10, 58, 0.42, 0.45], teal: [128, 205, 0.24, 0.42], cold: [185, 240, 0.3, 0.5], violet: [255, 320, 0.4, 0.45], red: [345, 372, 0.6, 0.55] };
 const ss = (lo, hi, x) => { const t = Math.min(1, Math.max(0, (x - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
 
 /** Paint an emissive map from the bright, saturated parts of the base colour that have the asset's glow hue. */
-async function addEmissive(doc, glow, size) {
+async function addEmissive(doc, glow, size, least = 0.0004) {
   const kinds = (glow || '').split('+').filter((k) => GLOW[k]);
   if (!kinds.length) return 0;
   let share = 0;
@@ -63,7 +69,7 @@ async function addEmissive(doc, glow, size) {
       if (m <= 0.004) continue;
       const k = (255 * m) / mx; out[i] = Math.min(255, r * k); out[i + 1] = Math.min(255, g * k); out[i + 2] = Math.min(255, b * k); lit++;
     }
-    if (lit < info.width * info.height * 0.0004) continue;
+    if (lit < info.width * info.height * least) continue;
     const png = await sharp(out, { raw: { width: info.width, height: info.height, channels: 3 } }).blur(0.7).png().toBuffer();
     mat.setEmissiveTexture(doc.createTexture('emissive').setImage(new Uint8Array(png)).setMimeType('image/png')).setEmissiveFactor([1, 1, 1]);
     share = Math.max(share, lit / (info.width * info.height));
@@ -199,7 +205,7 @@ function layWeapon(doc, a) {
 /** Raw Tripo mesh -> the game's copy. */
 async function finish(a, index) {
   const src = join(REPO, 'art', 'gen', a.id, 'model.glb'), out = join(MODELS, `${a.id}.glb`);
-  if (a.kind === 'hero') return;
+  if (a.kind === 'hero' || a.kind === 'part') return;   // (a hero is rigged, and a part is grafted onto one: see the hero command)
   if (!existsSync(src)) { console.log(`skip ${a.id}: no model yet`); return; }
   const doc = await io.read(src);
   await doc.transform(flatten());
@@ -234,11 +240,12 @@ async function finish(a, index) {
   b = getBounds(doc.getRoot().listScenes()[0]);
   const size = [0, 1, 2].map((i) => +(b.max[i] - b.min[i]).toFixed(2));
   const foot = footprint(doc, Math.min(0.6, size[1] * 0.25));
-  // A second copy with a quarter of the triangles and no pictures of its own (it wears the first's): what stands far
-  // off is drawn from it, and so is everything's shadow and the map of where the rain can fall.
+  // A second copy with a fifth of the triangles and no pictures of its own (it wears the first's): what stands far
+  // off is drawn from it, and so is everything's shadow and the map of where the rain can fall. (Enough of the shape
+  // is kept that its shadow is the model's own, and that the change from one copy to the other does not show.)
   const far = cloneDocument(doc);
   for (const mat of far.getRoot().listMaterials()) for (const set of ['BaseColor', 'Normal', 'MetallicRoughness', 'Occlusion', 'Emissive']) mat[`set${set}Texture`](null);
-  const full = triCount(far), keep = Math.max(900, Math.min(full * 0.26, 7000));
+  const full = triCount(far), keep = Math.max(900, Math.min(full * 0.22, a.farTris ?? 22000));
   if (full > keep * 1.15) await far.transform(weld(), simplify({ simplifier: MeshoptSimplifier, ratio: keep / full, error: 0.06, lockBorder: false }));
   // (it keeps its texture coordinates, though it has no pictures to read with them: the first copy's are read with them)
   await far.transform(prune({ keepAttributes: true }), dedup(), meshopt({ encoder: MeshoptEncoder, level: 'medium' }));
@@ -272,9 +279,27 @@ const ids = new Set(rest), list = man.assets.filter((a) => !ids.size || ids.has(
 for (const id of ids) if (!man.assets.some((a) => a.id === id)) console.log(`unknown asset: ${id}`);
 
 if (cmd === 'concept') {
-  await pool(list, 8, (a) => image({ out: `art/refs/${a.id}`, prompt: a.raw ? a.prompt : `${man.style} ${man.looks[a.look || 'salvage']} The asset: ${a.prompt}`, size: a.raw ? 'portrait_4_3' : 'square_hd', quality: 'high', force }));
+  await pool(list, 8, (a) => image({ out: `art/refs/${a.id}`, prompt: a.raw ? a.prompt : `${man.style} ${man.looks[a.look || 'salvage']} The asset: ${a.prompt}`, size: a.raw ? 'portrait_4_3' : 'square_hd', quality: 'high', refs: a.from ? [a.from] : null, force }));
+} else if (cmd === 'views') {
+  // A figure's other three sides, each drawn from its front view (the concept image), for Tripo to build from all four.
+  // `views` in the manifest: { pose, look, back, left, right }, the last three saying what that side shows.
+  const SIDE = {
+    back: 'back view only', left: 'left side view only', right: 'right side view only',
+  };
+  const SEEN = {
+    back: 'seen from directly behind in a rear orthographic view. Her back is to the camera and nothing of her front shows. What was on her left is still on her left: seen from behind, her left arm is at the left of the picture.',
+    left: 'seen from directly to her left in a perfect orthographic profile. She faces the left edge of the picture: her visor and her toes point to the left, and her left arm and left leg are the ones nearest the camera. Her arms are held out to her sides, toward the camera and away from it, so in this profile the near arm hangs down in front of her body and hides the far one.',
+    right: 'seen from directly to her right in a perfect orthographic profile. She faces the right edge of the picture: her visor and her toes point to the right, and her right arm and right leg are the ones nearest the camera. Her arms are held out to her sides, toward the camera and away from it, so in this profile the near arm hangs down in front of her body and hides the far one.',
+  };
+  const jobs = list.filter((a) => a.views).flatMap((a) => Object.keys(SIDE).filter((k) => a.views[k]).map((k) => ({ a, k, id: `${a.id}-${k}` })));
+  await pool(jobs, 4, async ({ a, k }) => {
+    const front = JSON.parse(await readFile(join(REPO, 'art', 'refs', `${a.id}.json`), 'utf8')).files[0].url;
+    const prompt = `Full-body character turnaround reference, ${SIDE[k]}: the character from the reference image, unchanged in every detail of her armour, cloth, colours and proportions, standing in exactly the same pose (${a.views.pose}), ${SEEN[k]} She is drawn at the same size and at the same height in the frame as in the reference. ${a.views[k]} ${a.views.look}. No text, no letters, no numbers, no logos.`;
+    await image({ out: `art/refs/${a.id}-${k}`, prompt, size: 'portrait_4_3', quality: 'high', refs: [front], force });
+  });
 } else if (cmd === 'model') {
-  await pool(list, 8, (a) => model3d({ ref: `art/refs/${a.id}.json`, out: `art/gen/${a.id}`, faceLimit: a.faces || (a.kind === 'structure' ? 45000 : 16000), standard: !!a.std, force }));
+  const sides = (a) => { const v = {}; for (const k of ['left', 'back', 'right']) if (a.views && existsSync(join(REPO, 'art', 'refs', `${a.id}-${k}.json`))) v[k] = `art/refs/${a.id}-${k}.json`; return Object.keys(v).length ? v : null; };
+  await pool(list, 8, (a) => model3d({ ref: `art/refs/${a.id}.json`, views: sides(a), out: `art/gen/${a.id}`, faceLimit: a.faces || (a.kind === 'structure' ? 45000 : 16000), standard: !!a.std, version: a.tripo, force }));
 } else if (cmd === 'finish') {
   // with no ids given, models whose game copy is newer than their source are left alone
   const file = join(MODELS, 'index.json'), read = async () => (existsSync(file) ? JSON.parse(await readFile(file, 'utf8')) : {}), mine = {}, had = await read();
@@ -287,15 +312,17 @@ if (cmd === 'concept') {
   const a = man.assets.find((q) => q.kind === 'hero' && (!ids.size || ids.has(q.id))), dir = join(REPO, 'public', 'assets', 'hero'), rigged = join(REPO, 'art', 'gen', a.id, 'rigged.glb');
   await mkdir(dir, { recursive: true });
   const log = execFileSync(process.env.BLENDER || '/Applications/Blender.app/Contents/MacOS/Blender', ['-b', '--factory-startup', '--python', join(REPO, 'tools', 'blender', 'rig-knight.py'), '--',
-    join(REPO, 'art', 'gen', a.id, 'model.glb'), rigged, join(dir, `${a.id}.json`), '--review', join(REPO, 'art', 'review', a.id), '--height', String(a.height), '--tris', String(a.tris)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  console.log(log.split('\n').filter((l) => /^(mesh|shoulder|skinned|wrote|bone heat|Error|Traceback)/.test(l)).join('\n'));
+    join(REPO, 'art', 'gen', a.id, 'model.glb'), rigged, join(dir, `${a.id}.json`), '--review', join(REPO, 'art', 'review', a.id), '--height', String(a.height), '--tris', String(a.tris),
+    // `hands`: a part (its id) made on its own and fitted to both wrists, fingers jointed; `cloth`: free-hanging strips get joints to swing by
+    ...(a.hands ? ['--hands', join(REPO, 'art', 'gen', a.hands, 'model.glb'), '--hand-tris', String(a.handTris || 4500)] : []), ...(a.cloth ? ['--cloth'] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 });
+  console.log(log.split('\n').filter((l) => /^(mesh|hand|cloth|shoulder|skinned|wrote|bone heat|Error|Traceback)/.test(l)).join('\n'));
   const doc = await io.read(rigged);
-  const glow = await addEmissive(doc, a.glow, a.tex / 2);
+  const glow = await addEmissive(doc, a.glow, a.tex / 2, 0.00002);
   await fitTextures(doc, a.tex);
   for (const mat of doc.getRoot().listMaterials()) mat.setName(a.id);
   await doc.transform(prune(), dedup());
   await io.write(join(dir, `${a.id}.glb`), doc);
-  console.log(`hero ${a.id}: ${Math.round(triCount(doc))} tris, ${Math.round((await readFile(join(dir, `${a.id}.glb`))).length / 1024)} KB, ${(glow * 100).toFixed(1)}% glows`);
+  console.log(`hero ${a.id}: ${Math.round(triCount(doc))} tris, ${Math.round((await readFile(join(dir, `${a.id}.glb`))).length / 1024)} KB, ${(glow * 100).toFixed(3)}% glows`);
 } else if (cmd === 'sheet') {
   await sheet(sheetName, list);
-} else { console.log('commands: concept, model, finish, hero, sheet <name>'); process.exit(1); }
+} else { console.log('commands: concept, views, model, finish, hero, sheet <name>'); process.exit(1); }

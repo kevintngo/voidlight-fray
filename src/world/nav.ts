@@ -4,6 +4,8 @@
 import { clamp } from '../core/math';
 
 export type P2 = readonly [number, number];
+/** A mesh's vertices, as three.js keeps them. */
+export interface Verts { count: number; getX(i: number): number; getY(i: number): number; getZ(i: number): number }
 
 export class NavField {
   readonly w: number;
@@ -15,6 +17,8 @@ export class NavField {
   private baked = false;
   /** how far the floor may rise or fall across a disc that still counts as open (decks are level; wild ground is not) */
   private tol = 0.05;
+  /** the lowest and the highest floor laid by field() */
+  private foot = 1e9; private top = -1e9;
   // A* scratch (half resolution)
   private cw = 0; private ch = 0;
   private open!: Uint8Array; private g!: Float32Array; private from!: Int32Array; private stamp!: Uint32Array; private st = 0;
@@ -58,7 +62,7 @@ export class NavField {
    * level nowhere, so from then on free() lets the floor differ by `tol` across the disc it tests.
    */
   field(on: (x: number, z: number) => boolean, y: (x: number, z: number) => number, tol = 0.7): this {
-    this.each(this.x0, this.z0, this.x0 + this.w * this.cell, this.z0 + this.h * this.cell, (i, x, z) => { if (on(x, z)) { this.walk[i] = 1; this.hgt[i] = y(x, z); } });
+    this.each(this.x0, this.z0, this.x0 + this.w * this.cell, this.z0 + this.h * this.cell, (i, x, z) => { if (on(x, z)) { this.walk[i] = 1; const v = (this.hgt[i] = y(x, z)); if (v < this.foot) this.foot = v; if (v > this.top) this.top = v; } });
     this.tol = Math.max(this.tol, tol);
     return this;
   }
@@ -104,6 +108,61 @@ export class NavField {
     const b = bounds(pts);
     this.each(b[0], b[1], b[2], b[3], (i, x, z) => { if (inPoly(pts, x, z)) this.blk[i] = 1; });
     return this;
+  }
+  /**
+   * Close the ground under whatever of a box (xa..xb, y0..y1, za..zb) stands in a body's way: between a knee and a
+   * head above the floor there. What a body can step onto or walk under leaves the floor open.
+   */
+  blockBand(xa: number, za: number, xb: number, zb: number, y0: number, y1: number, lo = 0.45, hi = 1.75): this {
+    const lx = Math.min(xa, xb), hx = Math.max(xa, xb), lz = Math.min(za, zb), hz = Math.max(za, zb);
+    this.each(xa, za, xb, zb, (i, x, z) => { if (x >= lx && x <= hx && z >= lz && z <= hz && this.walk[i] && y0 < this.hgt[i] + hi && y1 > this.hgt[i] + lo) this.blk[i] = 1; });
+    return this;
+  }
+  /**
+   * The same for a mesh, a triangle at a time: `pos` its vertices, `idx` its triangles (or null: every three vertices
+   * are one), `e` what carries them into the world (a matrix's sixteen numbers, by columns). A model closes the ground
+   * exactly where it is, and nowhere else: under an arch's legs and not under its span.
+   */
+  blockMesh(pos: Verts, idx: { count: number; getX(i: number): number } | null, e: ArrayLike<number>, lo = 0.45, hi = 1.75): this {
+    const n = pos.count, w = new Float32Array(n * 3), c = this.cell, W = this.w, H = this.h, x0 = this.x0, z0 = this.z0, walk = this.walk, hgt = this.hgt, blk = this.blk;
+    let ylo = 1e9, yhi = -1e9;
+    for (let i = 0; i < n; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i), o = i * 3;
+      w[o] = e[0] * x + e[4] * y + e[8] * z + e[12]; w[o + 1] = e[1] * x + e[5] * y + e[9] * z + e[13]; w[o + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+      if (w[o + 1] < ylo) ylo = w[o + 1]; if (w[o + 1] > yhi) yhi = w[o + 1];
+    }
+    const mark = (x: number, z: number): void => { const i = Math.floor((x - x0) / c), j = Math.floor((z - z0) / c); if (i >= 0 && j >= 0 && i < W && j < H) blk[j * W + i] = 1; };
+    const tri = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, depth: number): void => {
+      const ex = Math.max(ax, bx, cx) - Math.min(ax, bx, cx), ez = Math.max(az, bz, cz) - Math.min(az, bz, cz), ey = Math.max(ay, by, cy) - Math.min(ay, by, cy);
+      if ((ex > c * 1.4 || ez > c * 1.4 || ey > 0.7) && depth < 8) {
+        const px = (ax + bx) / 2, py = (ay + by) / 2, pz = (az + bz) / 2, qx = (bx + cx) / 2, qy = (by + cy) / 2, qz = (bz + cz) / 2, rx = (cx + ax) / 2, ry = (cy + ay) / 2, rz = (cz + az) / 2;
+        tri(ax, ay, az, px, py, pz, rx, ry, rz, depth + 1); tri(px, py, pz, bx, by, bz, qx, qy, qz, depth + 1); tri(rx, ry, rz, qx, qy, qz, cx, cy, cz, depth + 1); tri(px, py, pz, qx, qy, qz, rx, ry, rz, depth + 1);
+        return;
+      }
+      const mx = (ax + bx + cx) / 3, mz = (az + bz + cz) / 3, i = Math.floor((mx - x0) / c), j = Math.floor((mz - z0) / c);
+      if (i < 0 || j < 0 || i >= W || j >= H || !walk[j * W + i]) return;
+      const f = hgt[j * W + i];
+      if (Math.min(ay, by, cy) > f + hi || Math.max(ay, by, cy) < f + lo) return;
+      blk[j * W + i] = 1; mark(ax, az); mark(bx, bz); mark(cx, cz);
+    };
+    // (none of it reaches the floors at all: a thing in the sky, or sunk in the ground)
+    if (ylo > this.top + hi || yhi < this.foot + lo) return this;
+    const m = idx ? idx.count : n;
+    for (let t = 0; t + 2 < m; t += 3) {
+      const a = (idx ? idx.getX(t) : t) * 3, b = (idx ? idx.getX(t + 1) : t + 1) * 3, d = (idx ? idx.getX(t + 2) : t + 2) * 3;
+      const y0 = Math.min(w[a + 1], w[b + 1], w[d + 1]);
+      if (y0 > this.top + hi) continue;
+      tri(w[a], w[a + 1], w[a + 2], w[b], w[b + 1], w[b + 2], w[d], w[d + 1], w[d + 2], 0);
+    }
+    return this;
+  }
+  /** How far each cell is from the nearest thing that stands on the ground (m, to within a tenth; 0 inside one). */
+  blockDist(): Float32Array {
+    const w = this.w, h = this.h, d = new Float32Array(w * h), c = this.cell, a = c, b = c * 1.4142;
+    for (let i = 0; i < w * h; i++) d[i] = this.blk[i] && this.walk[i] ? 0 : 1e6;
+    for (let j = 1; j < h - 1; j++) for (let i = 1; i < w - 1; i++) { const k = j * w + i; d[k] = Math.min(d[k], d[k - 1] + a, d[k - w] + a, d[k - w - 1] + b, d[k - w + 1] + b); }
+    for (let j = h - 2; j > 0; j--) for (let i = w - 2; i > 0; i--) { const k = j * w + i; d[k] = Math.min(d[k], d[k + 1] + a, d[k + w] + a, d[k + w + 1] + b, d[k + w - 1] + b); }
+    return d;
   }
   /** Clear obstacles in a rectangle (a doorway through a rail). */
   unblockRect(xa: number, za: number, xb: number, zb: number): this {
