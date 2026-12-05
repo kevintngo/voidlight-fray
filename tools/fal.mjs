@@ -36,8 +36,11 @@ function findKey() {
 }
 const KEY = findKey();
 
-/** What a call costs, in dollars. Tripo, by version: [standard, detailed] geometry and textures both. */
-export const EST = { image: 0.25, tripo: { 'h3.5': [0.4, 0.65], 'h3.1': [0.3, 0.6] } };
+/**
+ * What a call costs, in dollars. An image: one of 1024 x 1024 at high quality (it is charged by its size: a larger one
+ * is reckoned in proportion). Tripo, by version: [standard, detailed, detailed with 8K textures].
+ */
+export const EST = { image: 0.25, tripo: { 'h3.5': [0.4, 0.65, 0.75], 'h3.1': [0.3, 0.6] } };
 /** The Tripo model a mesh is made with unless it asks for another (`tripo` in the manifest, --tripo here). */
 export const TRIPO = 'h3.5';
 
@@ -129,7 +132,8 @@ export async function image({ out, prompt, variant = 'sunburst', size = 'square_
   const input = { prompt, image_size, quality, num_images: n, output_format: 'png' };
   if (edit) input.image_urls = refs;
   if (transparent) input.background = 'transparent';
-  const { result, request_id, seconds } = await run(endpoint, input, { est: EST.image * n, meta: { kind: 'image', out: basename(out) }, pending: `${out}.pending.json` });
+  const area = typeof image_size === 'object' ? Math.max(1, (image_size.width * image_size.height) / (1024 * 1024)) : 1;
+  const { result, request_id, seconds } = await run(endpoint, input, { est: EST.image * n * area, meta: { kind: 'image', out: basename(out) }, pending: `${out}.pending.json` });
   const files = [];
   for (const [i, img] of (result.images ?? []).entries()) {
     const f = `${out}_${i}.png`;
@@ -146,9 +150,10 @@ export async function image({ out, prompt, variant = 'sunburst', size = 'square_
  * Image to 3D with Tripo (`version`: 'h3.5' or 'h3.1'). `ref` is an image manifest path or an image URL. Saves <out>/model.glb.
  * `views`: the same thing seen from its other sides, as { left, back, right } (each a manifest path or a URL; the later
  * ones may be left out): the model is then made from all of them at once (Tripo's multiview), with `ref` as the front.
+ * `extreme`: its textures at 8K and not 4K. `upscale`: the reference is enlarged before the model is made from it.
  * A left view is taken from the thing's own left: a figure in it faces the left edge of the picture.
  */
-export async function model3d({ ref, out, faceLimit = null, standard = false, force = false, pick = 0, version = TRIPO, views = null }) {
+export async function model3d({ ref, out, faceLimit = null, standard = false, extreme = false, upscale = false, force = false, pick = 0, version = TRIPO, views = null }) {
   out = resolve(REPO, out);
   if (!force && existsSync(join(out, 'model.glb'))) { console.log(`exists ${basename(out)}/model.glb (skipped)`); return JSON.parse(await readFile(join(out, 'result.json'), 'utf8')); }
   const urlOf = async (r) => (/^https?:/.test(r) ? r : JSON.parse(await readFile(resolve(REPO, r), 'utf8')).files[pick].url);
@@ -161,9 +166,12 @@ export async function model3d({ ref, out, faceLimit = null, standard = false, fo
   if (!EST.tripo[version]) throw new Error(`no such Tripo version: ${version} (${Object.keys(EST.tripo).join(', ')})`);
   const endpoint = `tripo3d/${version}/${multi ? 'multiview-to-3d' : 'image-to-3d'}`;
   // (the views go in a fixed order: front, left, back, right)
-  const input = { ...(multi ? { image_urls: [image_url, ...sides] } : { image_url }), pbr: true, texture: true, texture_quality: standard ? 'standard' : 'detailed', geometry_quality: standard ? 'standard' : 'detailed' };
+  const input = { ...(multi ? { image_urls: [image_url, ...sides] } : { image_url }), pbr: true, texture: true, texture_quality: standard ? 'standard' : extreme ? 'extreme' : 'detailed', geometry_quality: standard ? 'standard' : 'detailed' };
   if (faceLimit) input.face_limit = Number(faceLimit);
-  const { result, request_id, seconds } = await run(endpoint, input, { est: EST.tripo[version][standard ? 0 : 1], meta: { kind: '3d', out: basename(out) }, pending: join(out, 'pending.json') });
+  if (upscale) input.upscale = true;
+  const tier = standard ? 0 : extreme ? 2 : 1;
+  if (EST.tripo[version][tier] === undefined) throw new Error(`Tripo ${version} has no such quality`);
+  const { result, request_id, seconds } = await run(endpoint, input, { est: EST.tripo[version][tier], meta: { kind: '3d', out: basename(out) }, pending: join(out, 'pending.json') });
   await mkdir(out, { recursive: true });
   const glb = result?.model_urls?.pbr_model?.url || result?.model_mesh?.url || JSON.stringify(result).match(/https:\/\/[^"]+?\.glb[^"]*/)?.[0];
   if (!glb) throw new Error('no GLB in response: ' + JSON.stringify(result).slice(0, 500));

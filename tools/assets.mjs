@@ -1,7 +1,8 @@
 // Concept image -> 3D model -> game-ready GLB, for everything listed in art/manifest.json.
 //
 //   node tools/assets.mjs concept [id ...]   art/refs/<id>_0.png            (GPT Image 2.6 Sunburst, paid)
-//                                            (an asset with "from": <image url> is drawn from that picture: an edit)
+//                                            (an asset with "from": <image url or file> is drawn from that picture: an
+//                                            edit; "px": 2048 draws it that many pixels square and not 1024, "px": "2048x1152" that wide and that high)
 //   node tools/assets.mjs views   [id ...]   art/refs/<id>-back_0.png, -left, -right: the other three sides of an asset that
 //                                            has "views" in the manifest, each drawn from its concept image (paid)
 //   node tools/assets.mjs model   [id ...]   art/gen/<id>/model.glb         (Tripo H3.5 image-to-3D, paid; from all four sides
@@ -24,7 +25,7 @@ import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { cloneDocument, dedup, flatten, getBounds, meshopt, prune, simplify, transformMesh, weld } from '@gltf-transform/functions';
 import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
-import { REPO, image, model3d } from './fal.mjs';
+import { REPO, image, model3d, upload } from './fal.mjs';
 
 await MeshoptDecoder.ready; await MeshoptEncoder.ready; await MeshoptSimplifier.ready;
 const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder });
@@ -227,6 +228,12 @@ async function finish(a, index) {
     b = getBounds(doc.getRoot().listScenes()[0]);
     const c = trans(-(b.min[0] + b.max[0]) / 2, -b.min[1] - (a.sink || 0), -(b.min[2] + b.max[2]) / 2);
     for (const mesh of doc.getRoot().listMeshes()) transformMesh(mesh, c);
+    // `wide`, `deep`: it must fill a place of that measure (m) whatever proportions it came out with
+    if (a.wide || a.deep) {
+      const k = [a.wide ? a.wide / (b.max[0] - b.min[0]) : 1, 1, a.deep ? a.deep / (b.max[2] - b.min[2]) : 1], st = ident(); st[0] = k[0]; st[10] = k[2];
+      for (const mesh of doc.getRoot().listMeshes()) transformMesh(mesh, st);
+      console.log(`  ${a.id}: stretched ${k[0].toFixed(2)} wide, ${k[2].toFixed(2)} deep`);
+    }
   }
   const before = triCount(doc), budget = a.tris || (a.kind === 'structure' ? 16000 : 3500);
   // a budget set by hand (the small props scattered by the dozen) may cost more of the shape than the default allows
@@ -240,6 +247,14 @@ async function finish(a, index) {
   b = getBounds(doc.getRoot().listScenes()[0]);
   const size = [0, 1, 2].map((i) => +(b.max[i] - b.min[i]).toFixed(2));
   const foot = footprint(doc, Math.min(0.6, size[1] * 0.25));
+  // `cut`: everything of it below that height (m) is taken away, where another model stands in its place (a great
+  // thing's lowest storey made again on its own, in finer detail). Its size and its foot stay those of the whole.
+  if (a.cut) for (const mesh of doc.getRoot().listMeshes()) for (const prim of mesh.listPrimitives()) {
+    const pos = prim.getAttribute('POSITION'), idx = prim.getIndices(), src = idx ? idx.getArray() : Uint32Array.from({ length: pos.getCount() }, (_, i) => i), keep = [];
+    const v = [0, 0, 0], y = (i) => pos.getElement(i, v)[1];
+    for (let i = 0; i < src.length; i += 3) if (Math.max(y(src[i]), y(src[i + 1]), y(src[i + 2])) >= a.cut) keep.push(src[i], src[i + 1], src[i + 2]);
+    prim.setIndices((idx ?? doc.createAccessor()).setType('SCALAR').setArray(Uint32Array.from(keep)));
+  }
   // A second copy with a fifth of the triangles and no pictures of its own (it wears the first's): what stands far
   // off is drawn from it, and so is everything's shadow and the map of where the rain can fall. (Enough of the shape
   // is kept that its shadow is the model's own, and that the change from one copy to the other does not show.)
@@ -279,7 +294,9 @@ const ids = new Set(rest), list = man.assets.filter((a) => !ids.size || ids.has(
 for (const id of ids) if (!man.assets.some((a) => a.id === id)) console.log(`unknown asset: ${id}`);
 
 if (cmd === 'concept') {
-  await pool(list, 8, (a) => image({ out: `art/refs/${a.id}`, prompt: a.raw ? a.prompt : `${man.style} ${man.looks[a.look || 'salvage']} The asset: ${a.prompt}`, size: a.raw ? 'portrait_4_3' : 'square_hd', quality: 'high', refs: a.from ? [a.from] : null, force }));
+  // (a picture to draw from may be a file here: it is sent up first, unless what would be drawn from it is already on disk)
+  const from = async (a) => (!a.from ? null : /^https?:/.test(a.from) ? [a.from] : !force && existsSync(join(REPO, 'art', 'refs', `${a.id}.json`)) ? ['-'] : [await upload(join(REPO, a.from))]);
+  await pool(list, 8, async (a) => image({ out: `art/refs/${a.id}`, prompt: a.raw ? a.prompt : `${man.style} ${man.looks[a.look || 'salvage']} The asset: ${a.prompt}`, size: a.px ? (/x/.test(String(a.px)) ? a.px : `${a.px}x${a.px}`) : a.raw ? 'portrait_4_3' : 'square_hd', quality: 'high', refs: await from(a), force }));
 } else if (cmd === 'views') {
   // A figure's other three sides, each drawn from its front view (the concept image), for Tripo to build from all four.
   // `views` in the manifest: { pose, look, back, left, right }, the last three saying what that side shows.
@@ -299,7 +316,7 @@ if (cmd === 'concept') {
   });
 } else if (cmd === 'model') {
   const sides = (a) => { const v = {}; for (const k of ['left', 'back', 'right']) if (a.views && existsSync(join(REPO, 'art', 'refs', `${a.id}-${k}.json`))) v[k] = `art/refs/${a.id}-${k}.json`; return Object.keys(v).length ? v : null; };
-  await pool(list, 8, (a) => model3d({ ref: `art/refs/${a.id}.json`, views: sides(a), out: `art/gen/${a.id}`, faceLimit: a.faces || (a.kind === 'structure' ? 45000 : 16000), standard: !!a.std, version: a.tripo, force }));
+  await pool(list, 8, (a) => model3d({ ref: `art/refs/${a.id}.json`, views: sides(a), out: `art/gen/${a.id}`, faceLimit: a.faces || (a.kind === 'structure' ? 45000 : 16000), standard: !!a.std, extreme: !!a.extreme, upscale: !!a.upscale, version: a.tripo, force }));
 } else if (cmd === 'finish') {
   // with no ids given, models whose game copy is newer than their source are left alone
   const file = join(MODELS, 'index.json'), read = async () => (existsSync(file) ? JSON.parse(await readFile(file, 'utf8')) : {}), mine = {}, had = await read();

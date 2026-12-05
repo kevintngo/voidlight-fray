@@ -16,7 +16,7 @@ const D = Math.PI / 180;
 interface Opt { clean: boolean; walk?: boolean; sy?: number; lit?: number; tilt?: readonly [number, number] }
 /** How much brighter than painted the fires burn: they are most of the light there is in the temple's shadow and under its roof. */
 const FIRE: Record<string, number> = {
-  brazier: 2.2, great_brazier: 3, nave_column: 2.4, sanctum_pillar: 2.6, star_chandelier: 2.6, knight_alcove: 2, wayside_shrine: 2, road_arch: 2, waymark_sword: 1.6, reliquary_engine: 2,
+  brazier: 2.2, great_brazier: 3, nave_column: 2.4, sanctum_pillar: 2.6, star_chandelier: 2.6, knight_alcove: 2, wayside_shrine: 2, road_arch: 2, waymark_sword: 1.6, reliquary_engine_core: 2,
   ice_spikes: 0, ice_spire: 0, ice_block_a: 0, frozen_fall: 0, star_obelisk: 0.14, hull_ribs: 0.07, frost_tree_a: 0.08, lectern: 0.4, chart_table: 0.4, astrolabe: 0.5, nave_window: 0.5, reliquary: 0.5,
 };
 /**
@@ -33,8 +33,8 @@ export const GLOW: Record<string, number> = {
 export const VIGIL_MODELS = (
   'vigil_portal vigil_door vigil_colossus vigil_kneeler vigil_wall vigil_buttress vigil_spire road_arch banner_pole brazier balustrade balustrade_pier '
   + 'star_obelisk wayside_shrine sword_grave frozen_knight chain_run hull_ribs frost_rock_a frost_rock_b frost_rock_c frost_cliff ice_spikes ice_spire '
-  + 'frozen_fall nave_column knight_alcove votive_altar reliquary tomb_effigy nave_window lectern sanctum_gate reliquary_engine sanctum_pillar great_brazier '
-  + 'sanctum_bay starship_wreck fallen_titan ring_gate watchtower sky_island_a sky_island_b sky_monolith waymark_sword votive_cairn '
+  + 'frozen_fall nave_column knight_alcove votive_altar reliquary tomb_effigy nave_window lectern sanctum_gate reliquary_engine_dais reliquary_engine_core sanctum_pillar great_brazier '
+  + 'sanctum_pillar_foot sanctum_bay_door sanctum_bay_gallery sanctum_portal starship_wreck fallen_titan ring_gate watchtower sky_island_a sky_island_b sky_monolith waymark_sword votive_cairn '
   + 'chart_table star_chandelier astrolabe sword_ark blade_rack frost_tree_a frost_tree_b dead_tree '
   + 'frost_rock_d frost_rock_e snow_boulder scree_stones snow_pine_a snow_pine_b fallen_log frost_shrub snow_tussock ice_block_a ice_shards sword_grave_b spear_stand shield_cairn fallen_colossus'
 ).split(' ');
@@ -70,6 +70,9 @@ function far(id: string, x: number, y: number, z: number, yaw = 0, s = 1, pitch 
     VISTA.push(mv ? { me, x: bs.center.x, y: bs.center.y, z: bs.center.z, r: bs.radius + mv[0] + mv[3], mv, m0: me.matrix.clone(), px: x, py: y, pz: z, ph: (x * 0.37 + z * 0.11) % 6.28 } : { me, x: bs.center.x, y: bs.center.y, z: bs.center.z, r: bs.radius });
   }
 }
+
+/** Where the middle of a hall pillar's foot is from the pillar's own middle, along its depth (m). */
+const PILLAR_FOOT_Z = -2.35;
 
 export function placeProps(nav: NavField): number {
   let n = 0;
@@ -173,11 +176,29 @@ export function placeProps(nav: NavField): number {
 
   // ---- the hall: piers and bays round the wall, the floor left clear, the engine at the north
   const hy = HALL.y, hx = HALL.x, hz = HALL.z;
-  for (let k = 0; k < 8; k++) { const a = (22.5 + k * 45) * D; at('sanctum_pillar', hx + Math.sin(a) * 31.5, hy, hz + Math.cos(a) * 31.5, (22.5 + k * 45) + 180, 1); }
-  for (let k = 1; k < 16; k++) { if (k === 8) continue; const a = k * 22.5 * D; at('sanctum_bay', hx + Math.sin(a) * 36.3, hy, hz + Math.cos(a) * 36.3, k * 22.5 + 180, 1); }
-  at('reliquary_engine', hx, hy, hz - 27.5, 0, 1); at('great_brazier', hx - 13.5, hy, hz - 21); at('great_brazier', hx + 13.5, hy, hz - 21);
+  // What one model holds of detail is thin when it is spread over thirty metres, and thinnest where the eye is nearest
+  // it. So the great things of the hall are built in storeys, each a model of its own made in finer detail: a pillar's
+  // foot under its shaft (the old pillar, cut off above the foot: art/manifest.json, "cut"), a bay's door under its
+  // gallery, the engine's stepped dais under the machine.
+  for (let k = 0; k < 8; k++) {
+    const deg = 22.5 + k * 45, a = deg * D, px = hx + Math.sin(a) * 31.5, pz = hz + Math.cos(a) * 31.5, rot = deg + 180;
+    at('sanctum_pillar', px, hy, pz, rot, 1);
+    // (the pillar's foot is not under the middle of its box: its crown spreads further forward than back)
+    at('sanctum_pillar_foot', px + Math.sin(rot * D) * PILLAR_FOOT_Z, hy, pz + Math.cos(rot * D) * PILLAR_FOOT_Z, rot, 1);
+  }
+  for (let k = 1; k < 16; k++) {
+    if (k === 8) continue;
+    const a = k * 22.5 * D, bx = hx + Math.sin(a) * 36.3, bz = hz + Math.cos(a) * 36.3;
+    at('sanctum_bay_door', bx, hy, bz, k * 22.5 + 180, 1); at('sanctum_bay_gallery', bx, hy + ASSETS.sanctum_bay_door.info.size[1], bz, k * 22.5 + 180, 1);
+  }
+  // the way in from the nave was a bare hole in the wall: an open archway of the bays' own make stands in it
+  at('sanctum_portal', hx, hy, hz + 36.3, 180, 1);
+  // (the machine stands back on the dais, a landing's width behind the head of the stairs)
+  at('reliquary_engine_dais', hx, hy, hz - 27.5, 0, 1); at('reliquary_engine_core', hx, hy + ASSETS.reliquary_engine_dais.info.size[1], hz - 27.5 - 1.6, 0, 1);
+  at('great_brazier', hx - 13.5, hy, hz - 21); at('great_brazier', hx + 13.5, hy, hz - 21);
   for (const k of [1, 2, 3, 5, 6, 7]) { const a = k * 45 * D; at('brazier', hx + Math.sin(a) * 25.5, hy, hz + Math.cos(a) * 25.5); }
-  at('star_obelisk', hx - 9.5, hy, hz + 29, 20); at('star_obelisk', hx + 9.5, hy, hz + 29, -20); at('votive_altar', hx - 8, hy, hz - 17, 30); at('votive_altar', hx + 8, hy, hz - 17, -30);
+  // (two obelisks stood by the entrance once, 2.5 m from a pillar's middle: wholly inside its foot, and never seen)
+  at('votive_altar', hx - 8, hy, hz - 17, 30); at('votive_altar', hx + 8, hy, hz - 17, -30);
   at('reliquary', hx - 4.2, hy, hz - 15.5, 15); at('reliquary', hx + 4.2, hy, hz - 15.5, -15);
   // what the open crown lets in: no moonbeam reaches the floor, but the sky's own light does, cold and from straight above
   Lights.add(hx, hy + 19, hz, 0.42, 0.56, 1, 2400, 64, 0).glow = 0.01; Lights.add(0, FLOOR + 6, -174, 0.45, 0.55, 0.9, 40, 14, 0).glow = 0.01;
