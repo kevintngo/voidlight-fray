@@ -59,7 +59,7 @@ export const Snow = {
   sheets: [] as Sheet[],
   u: { uSnow: { value: 0.7 }, uEye: { value: new Vector4(HALL.x, HALL.z, HALL.eye, HALL.y + EYE_Y) }, uRoofA: ROOF.uRoofA, uRoofB: ROOF.uRoofB },
   /** how hard it snows, 0..1 */
-  amount: 0.62,
+  amount: 0.76,
   init(): void {
     if (this.sheets.length) return;
     const quad = new PlaneGeometry(2, 2);

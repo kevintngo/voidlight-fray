@@ -104,6 +104,7 @@ function* bootSeq(): Generator<boolean> {
   const field = nav;
   Rubble.ground((x, z) => field.height(x, z));
   hero = new Hero();
+  hero.souls = Input.souls = !!level.souls;
   const s = step.value.start;
   hero.place(s.x, s.z, s.yaw, nav.height(s.x, s.z));
   Input.yaw = CAM.yaw = s.yaw; Input.pitch = CAM.pitch = 0.16; CAM.x = hero.x; CAM.y = hero.y + EYE; CAM.z = hero.z; CAM.arm = Input.dist;

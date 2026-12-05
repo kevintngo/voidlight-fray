@@ -2,8 +2,8 @@
 // terraces where things wait; the temple's face; its nave; and under a dome open at the crown, the round hall where
 // whatever the temple was built to keep is kept. Far below to the east, a valley. Overhead, open space.
 // (What is measured is in plan.ts; this file builds it, in order, and says what the light and the air are.)
-import { Frustum, Matrix4, SRGBColorSpace, TextureLoader, Vector2, Vector3, Vector4, type MeshStandardMaterial, type Texture } from 'three';
-import { damp } from '../../core/math';
+import { ClampToEdgeWrapping, DataTexture, DataUtils, Frustum, HalfFloatType, LinearFilter, Matrix4, RedFormat, SRGBColorSpace, TextureLoader, Vector2, Vector3, Vector4, type MeshStandardMaterial, type Texture } from 'three';
+import { damp, vnoise } from '../../core/math';
 import { fetchAsset } from '../../core/device';
 import { makeEnvironment } from '../../engine/environment';
 import { ASSETS } from '../../engine/assets';
@@ -22,7 +22,7 @@ import type { LevelResult } from '../level';
 import { NavField } from '../nav';
 import { Rain } from '../rain';
 import { Storm } from '../storm';
-import { Air } from './air';
+import { Air, WIND } from './air';
 import { Fire } from './fire';
 import { buildGround } from './ground';
 import { PACK_GLSL, Pack, SNOW_DUST, packU } from './pack';
@@ -213,8 +213,14 @@ const bannerPatch: Patch = {
 /** The models that have ice in them. */
 const ICY = ['ice_spikes', 'ice_spire', 'frozen_fall', 'ice_block_a', 'ice_shards'];
 
-/** How open the eye stands out of doors, and how much haze there is to a metre of the air there. */
-const EXPO = 1.3, FOG = 0.0046;
+/**
+ * How open the eye stands out of doors, and the air there. It is a night of fine snow in the air: `FOG` is how much
+ * haze there is to a metre of it (indoors, `FOG_IN`), thick enough that the far end of a terrace stands in it and the
+ * mountains across the valley are shapes; it lies to `FOG_TOP` metres over the hero's head and thins above that
+ * (by `FOG_THIN` to the metre), so the sky is seen through it and the horizon is not; `AIR` is how many times over it shows the moon it holds; and
+ * `LOW` is how much snow the wind carries along the ground, to a metre.
+ */
+const EXPO = 1.3, FOG = 0.0105, FOG_IN = 0.0132, FOG_TOP = 5, FOG_THIN = 0.045, AIR = 1.42, LOW = 0.12;
 let indoors = 0;
 const _fr = new Frustum(), _pm = new Matrix4();
 /** Every frame while the Vigil is played. */
@@ -238,7 +244,13 @@ export function updateVigil(dt: number, hero: Hero): void {
   const inn = hero.z < FACE.z1 - 2 ? 1 : hero.z < FACE.z1 + 10 ? (FACE.z1 + 10 - hero.z) / 12 : 0;
   indoors = damp(indoors, inn, 1.6, dt);
   GRADEU.uExposure.value = EXPO + 0.95 * indoors;
-  VOLU.uFog.value = FOG + 0.0086 * indoors; VOLU.uFogY.value = hero.y - 10 + 90 * indoors;
+  // (out of doors the haze comes up the valley in banks and thins again, and the wind takes more snow off the ground in its gusts)
+  const out = 1 - indoors, gust = Math.min(1, Math.max(0, (Storm.gust - 0.7) / 0.8));
+  VOLU.uFog.value = FOG * (0.8 + 0.4 * vnoise(t * 0.05, 5.1)) * out + FOG_IN * indoors; VOLU.uFogY.value = hero.y + FOG_TOP * out + 80 * indoors;
+  VOLU.uFogH.value = FOG_THIN * out + 0.055 * indoors; VOLU.uAir.value = 1 + (AIR - 1) * out; VOLU.uDensity.value = 0.03 + 0.03 * out;
+  // (a shaft's edge is soft in the open air; under the roof the shafts are narrow, and are left as they fall)
+  VOLU.uShadowSoft.value = 1.3 * out;
+  VOLU.uLow.value.x = LOW * out * (0.5 + 0.9 * gust); VOLU.uLowW.value.z += dt * (2.6 + 3.4 * gust);
   FX.moteU.uAmb.value.setRGB(0.02 + 0.04 * indoors, 0.03 + 0.03 * indoors, 0.05);
   // the blade's own pool of light: on moonlit snow the whole of it is a lamp held to the ground, and it puts out the
   // hero's shadow where the shadow starts, at her feet. Indoors, in the dark, more of it is wanted
@@ -268,6 +280,8 @@ export function* buildVigil(): Generator<{ p: number }, LevelResult> {
   Storm.wet = 0; Storm.snow = true; Storm.base = 0; Storm.calm = true; Storm.bearing = 0.6; Rain.on = false;
   STORM.uKeyDir.value.copy(Storm.key); STORM.uKeyCol.value.copy(Storm.airKey); STORM.uFogCol.value.copy(Storm.fog); STORM.uSkyGlow.value.copy(Storm.glow);
   STORM.uWet.value = 0; STORM.uRain.value = 0;
+  // (no rain falls here, so no water stands on the lens: not even what the picture starts with before the weather has had its say)
+  GRADEU.uLens.value = 0;
   const loader = new TextureLoader();
   let sky = 0;
   const pic = (file: string, into: { value: Texture | null }): void => {
@@ -286,7 +300,17 @@ export function* buildVigil(): Generator<{ p: number }, LevelResult> {
   LENS.gain = 0.22; LENS.uMaxR.value = 0.007; GRADEU.uCA.value = 0.003; OUTU.uSharp.value = 0.72; GRADEU.uStreak.value = 0.1;
   GRADEU.uShade.value.set(-0.004, 0.001, 0.008);
   RESU.uAbyss.value.set(-4000, -8000, 0); RESU.uAbyssCol.value.setRGB(0.003, 0.006, 0.014);
-  VOLU.uGround.value = 0; VOLU.uDensity.value = 0.03; VOLU.uMist.value = 0; VOLU.uFog.value = FOG; VOLU.uFogY.value = -10;
+  VOLU.uGround.value = 0; VOLU.uDensity.value = 0.03; VOLU.uMist.value = 0; VOLU.uFog.value = FOG; VOLU.uFogY.value = FOG_TOP;
+  VOLU.uFogH.value = FOG_THIN; VOLU.uAir.value = AIR; VOLU.uShadowSoft.value = 1.3;
+  // the ground's height, a metre to the texel: what the snow the wind carries along the ground lies on
+  {
+    const nx = BOUNDS.x1 - BOUNDS.x0, nz = BOUNDS.z1 - BOUNDS.z0, data = new Uint16Array(nx * nz);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) data[j * nx + i] = DataUtils.toHalfFloat(standY(BOUNDS.x0 + i + 0.5, BOUNDS.z0 + j + 0.5));
+    const th = new DataTexture(data, nx, nz, RedFormat, HalfFloatType);
+    th.wrapS = th.wrapT = ClampToEdgeWrapping; th.minFilter = th.magFilter = LinearFilter; th.generateMipmaps = false; th.needsUpdate = true;
+    (VOLU.tLowH.value as Texture | null)?.dispose(); VOLU.tLowH.value = th; VOLU.uLowRect.value.set(BOUNDS.x0, BOUNDS.z0, 1 / nx, 1 / nz);
+    VOLU.uLow.value.set(LOW, 1 / 0.9, 130, 0); VOLU.uLowW.value.set(WIND[0], WIND[1], 0, 0);
+  }
   FX.ambient = null; FX.moteU.uAmb.value.setRGB(0.02, 0.03, 0.05);
   uBlight.value.set(0, 0, 0, 0);
   // ---- where there is a roof

@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 
 const BLENDER = process.env.BLENDER || '/Applications/Blender.app/Contents/MacOS/Blender';
-/** the clips that are cycles: the gait, and the two held in the air */
-const LOOPS = new Set(['idle', 'walk', 'run', 'fall', 'fly']);
+/** the clips that are cycles: the gait (forward, backward and to either side), the guard held, and the two held in the air */
+const LOOPS = new Set(['idle', 'walk', 'run', 'sprint', 'walkb', 'walkl', 'walkr', 'runb', 'runl', 'runr', 'guard', 'fall', 'fly']);
 const FIRST = ['idle', 'walk', 'run'];
 const names = readdirSync('art/mocap').filter((n) => existsSync(`art/mocap/${n}/${n}.fbx`)).sort((a, b) => (FIRST.indexOf(a) + 99) % 99 - (FIRST.indexOf(b) + 99) % 99 || a.localeCompare(b));
 const ids = process.argv.slice(2);

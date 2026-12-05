@@ -527,3 +527,24 @@ body.touch .card, body.touch .socket { touch-action: none; }
   body.touch .preview h3 { margin-top: 0.95em; }
   body.touch .preview p { min-height: 0; }
 }
+
+/* ------------------------------------------------------------------ soulslike play (#hud.souls: a place may ask for it) */
+/* no spells: a desk shows no slots at all (the keys are said in the hints); under a thumb the bar's buttons are its hands */
+body:not(.touch) #hud.souls .bar .slot, body:not(.touch) #hud.souls .rail, body:not(.touch) #hud.souls .sep { display: none; }
+body:not(.touch) #hud.souls .bar { padding: 0; bottom: max(1.6em, env(safe-area-inset-bottom)); }
+#hud.souls .slot.act .ico { background-size: 100% 100%, auto; }
+/* the hero's wind: a thin bar top left, the colour of cold breath */
+#hud .vitals { position: absolute; left: max(1.6em, env(safe-area-inset-left)); top: max(1.5em, env(safe-area-inset-top)); width: min(17em, 42vw); transition: opacity 0.8s ease; }
+#hud .vitals.rest { opacity: 0.45; }
+#hud .stam { display: block; height: 0.42em; padding: 1px; background: rgba(5, 6, 10, 0.72); box-shadow: 0 0 0 1px rgba(160, 175, 205, 0.28), 0 0.2em 0.8em rgba(0, 0, 0, 0.6); }
+#hud .stam b { display: block; height: 100%; transform-origin: 0 50%; background: linear-gradient(90deg, #6f93b8, #cfe6ff); box-shadow: 0 0 0.5em rgba(170, 210, 255, 0.45); will-change: transform; }
+#hud.held .vitals, #hud.held .lockmark, #hud.held .grab { opacity: 0; }
+/* the lock's mark: a small ring with a point in it, on whoever the eye is held on */
+#hud .lockmark { position: absolute; left: 0; top: 0; width: 0; height: 0; opacity: 0; transition: opacity 0.15s; will-change: transform; }
+#hud .lockmark.on { opacity: 1; }
+#hud .lockmark::before { content: ''; position: absolute; left: -0.55em; top: -0.55em; width: 1.1em; height: 1.1em; box-sizing: border-box; border: 1.5px solid rgba(255, 236, 210, 0.9); border-radius: 50%; box-shadow: 0 0 0.5em rgba(255, 170, 90, 0.7), inset 0 0 0.3em rgba(255, 170, 90, 0.5); }
+#hud .lockmark::after { content: ''; position: absolute; left: -0.13em; top: -0.13em; width: 0.26em; height: 0.26em; border-radius: 50%; background: #fff3e0; box-shadow: 0 0 0.4em #ffb060; }
+/* while the pointer is loose: how to take the eye */
+#hud .grab { position: absolute; left: 0; right: 0; top: 22%; margin: 0 auto; width: max-content; padding: 0.5em 2.4em; font-size: calc(var(--u) * 0.78); color: #c9d2e2; opacity: 0; transition: opacity 0.3s;
+  background: linear-gradient(90deg, rgba(5, 6, 10, 0), rgba(5, 6, 10, 0.8) 2em, rgba(5, 6, 10, 0.8) calc(100% - 2em), rgba(5, 6, 10, 0)); }
+#hud .grab.on { opacity: 1; }

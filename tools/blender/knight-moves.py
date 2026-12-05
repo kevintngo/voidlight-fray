@@ -79,15 +79,35 @@ def convert(path, loop):
         FL.append(gl(W @ pb('LeftFoot').head)); FR.append(gl(W @ pb('RightFoot').head))
     n = len(frames); speed = 0.0; start = 0
     if loop:
-        # the ground's speed under a planted foot is the pace the cycle was walked at
-        lo = min(min(p.y for p in FL), min(p.y for p in FR)); v = []
+        # a cycle that was exported travelling is made to run on the spot: what the hips cover from its first frame to
+        # its last is taken out of them, and out of the feet, evenly
+        sc.frame_set(f1); trav = gl(W @ pb('Hips').head) - rest_p['Hips'] - H[0] / scale
+        if math.hypot(trav.x, trav.z) > 0.3:
+            for i in range(n):
+                d = Vector((trav.x * i / n, 0.0, trav.z * i / n))
+                H[i] = H[i] - d * scale; FL[i] = FL[i] - d; FR[i] = FR[i] - d
+        # the ground's speed under a planted foot is the pace the cycle was walked at (forward, and to the left: a
+        # strafe goes sideways)
+        lo = min(min(p.y for p in FL), min(p.y for p in FR)); v = []; vs = []
         for F in (FL, FR):
             for i in range(n):
                 a, b = F[i], F[(i + 1) % n]
-                if a.y < lo + 0.03 and b.y < lo + 0.03: v.append((a.z - b.z) * fps)
-        v.sort(); speed = (v[len(v) // 2] if v else 0.0) * scale
-        # every cycle starts where the left foot strikes: when it is farthest ahead of the hips
-        start = max(range(n), key=lambda i: FL[i].z - FR[i].z)
+                if a.y < lo + 0.03 and b.y < lo + 0.03: v.append((a.z - b.z) * fps); vs.append((a.x - b.x) * fps)
+        if len(v) < 4:
+            # a sprint is run on the balls of the feet, and an ankle is never that near the ground for two frames
+            # together: the lowest third of each foot's own cycle is its stance
+            v = []; vs = []
+            for F in (FL, FR):
+                cut = sorted(p.y for p in F)[max(1, n // 3)]
+                for i in range(n):
+                    a, b = F[i], F[(i + 1) % n]
+                    if a.y <= cut and b.y <= cut: v.append((a.z - b.z) * fps); vs.append((a.x - b.x) * fps)
+        v.sort(); vs.sort(); speed = (v[len(v) // 2] if v else 0.0) * scale; side = (vs[len(vs) // 2] if vs else 0.0) * scale
+        # every cycle starts where the left foot strikes: when it is farthest ahead of the right the way the cycle
+        # travels (ahead of the hips, walking forward)
+        tx, tz = (side, speed) if math.hypot(side, speed) > 0.5 else (0.0, 1.0)
+        start = max(range(n), key=lambda i: (FL[i].x - FR[i].x) * tx + (FL[i].z - FR[i].z) * tz)
+        if abs(side) > 0.5 and abs(side) > abs(speed): speed = math.hypot(side, speed)
         Q = Q[start:] + Q[:start]; H = H[start:] + H[:start]
         hz = sum(h.z for h in H) / n; hx = sum(h.x for h in H) / n
         H = [Vector((h.x - hx, h.y, h.z - hz)) for h in H]

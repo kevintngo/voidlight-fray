@@ -16,6 +16,11 @@ export interface Level {
   spawns: SpawnTable;
   /** the loop that lies under it, and how much of the hall's echo it has (1: inside the hull; default) */
   bed?: string; room?: number;
+  /**
+   * Soulslike play: no spells; the mouse is the eye's, and the hands have a roll, a guard, a lock, a light and a heavy
+   * blow, and stamina to pay for them (hero.ts, SOULS; core/input.ts, SOULMAP).
+   */
+  souls?: boolean;
   /** every frame while the level is played: whatever of it is alive */
   update?: (dt: number, hero: Hero) => void;
   /** the height of whatever the camera must keep above at a spot (far below where there is nothing) */
@@ -36,5 +41,5 @@ const FRAY_MODELS = (
 
 export const LEVELS: Record<string, Level> = {
   fray: { id: 'fray', name: 'The Fray', blurb: 'Open ground under a storm: glowing meadow, boneyard, cinder reach, crystal shelf. Everything here is alive, large, and hungry.', build: buildFray, spawns: { packs: FRAY_PACKS, ...FRAY_BROOD }, update: updateFray, floor: frayFloor, bed: 'fray_ambience', room: 0.45, models: FRAY_MODELS },
-  vigil: { id: 'vigil', name: 'The Vigil', blurb: 'A temple on a mountain, under a full moon. Snow on the road up to it; inside, a nave, a gate, and the round hall where the road ends.', build: buildVigil, spawns: { packs: VIGIL_PACKS, ...FRAY_BROOD }, update: updateVigil, floor: vigilFloor, bed: 'fray_ambience', room: 0.5, models: VIGIL_MODELS },
+  vigil: { id: 'vigil', name: 'The Vigil', blurb: 'A temple on a mountain, under a full moon. Snow on the road up to it; inside, a nave, a gate, and the round hall where the road ends.', build: buildVigil, souls: true, spawns: { packs: VIGIL_PACKS, ...FRAY_BROOD }, update: updateVigil, floor: vigilFloor, bed: 'fray_ambience', room: 0.5, models: VIGIL_MODELS },
 };

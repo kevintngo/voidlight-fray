@@ -3,7 +3,9 @@ import { Group, Matrix4, Mesh, MeshStandardMaterial, type BufferGeometry, type O
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { LITE, fetchAsset } from '../core/device';
+import { compressMaps } from './compress';
 import { modelPatch, patch } from './materials';
+import { renderer } from './post/pipeline';
 import { RAIN_LAYER, SHADOW_LAYER } from './view';
 
 export interface AssetInfo {
@@ -40,7 +42,10 @@ const GLOW_GAIN: Record<string, number> = { amber: 2.6, teal: 2.2, cold: 2.2, vi
 function tune(m: MeshStandardMaterial, info: AssetInfo, aniso: number): void {
   // generated models come out more metallic than they look: bare metal goes black where the town has no sky to reflect
   m.metalness = 0.55; m.envMapIntensity = 0.45;
-  for (const t of [m.map, m.normalMap, m.roughnessMap, m.emissiveMap] as (Texture | null)[]) if (t) { t.anisotropy = aniso; t.needsUpdate = true; if (LITE) t.onUpdate = letGo; }
+  // (a material met a second time has its pictures in blocks already, and those are not sent up again)
+  for (const t of [m.map, m.normalMap, m.roughnessMap, m.emissiveMap] as (Texture | null)[]) if (t && !(t as { isCompressedTexture?: boolean }).isCompressedTexture) { t.anisotropy = aniso; t.needsUpdate = true; if (LITE) t.onUpdate = letGo; }
+  // on a desktop card they are held in its own blocks, a quarter of the memory (compress.ts); a phone keeps them plain
+  compressMaps(renderer, m);
   if (m.emissiveMap) { m.emissive.setRGB(1, 1, 1); m.emissiveIntensity = GLOW_GAIN[info.glow.split('+')[0]] ?? 2.5; }
   patch(m, modelPatch);
 }

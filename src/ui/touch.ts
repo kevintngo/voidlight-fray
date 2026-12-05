@@ -15,6 +15,8 @@ import { el } from './dom';
 /** What the HUD hands over: its slots, and what it knows about them. */
 export interface TouchHost {
   hero: Hero; root: HTMLElement; attack: HTMLElement; jump: HTMLElement; slots: HTMLElement[];
+  /** soulslike play: the buttons that stand where the spells would (held: roll, heavy, guard; tapped: lock) */
+  acts?: Array<{ el: HTMLElement; act: string }>;
   /** the game is being played (no panel is open) */
   playing(): boolean;
   /** the spell a slot holds, and its hue */
@@ -91,7 +93,9 @@ function layout(): void {
   const free = w - (AX + FAR + 27) * k - 8;
   restD = Math.min(LEAN * 2.3 * k, free - 18); restX = Math.min(30 + 62 * k, free / 2);
   s.setProperty('--ax', (AX * k).toFixed(1) + 'px'); s.setProperty('--ay', (AY * k).toFixed(1) + 'px'); s.setProperty('--sd', restD.toFixed(1) + 'px');
-  [host.attack, host.jump, ...host.slots].forEach((e, i) => {
+  // (soulslike play: the roll is the button beside the strike, and the jump goes up on the arc with the rest)
+  const A = host.acts ?? [], order = A.length ? [host.attack, A[0].el, A[1].el, A[2].el, host.jump, ...A.slice(3).map((a) => a.el)] : [host.attack, host.jump, ...host.slots];
+  order.forEach((e, i) => {
     const [x, y, d] = SPOTS[i];
     e.style.setProperty('--x', (-x * k).toFixed(1) + 'px'); e.style.setProperty('--y', (-y * k).toFixed(1) + 'px'); e.style.setProperty('--d', Math.round(d * k) + 'px');
   });
@@ -133,6 +137,7 @@ function letGo(): void {
   aimEl?.classList.remove('on');
   if (strikeId >= 0) host?.attack.classList.remove('hot');
   strikeId = -1; Input.strike = false; Input.strikeAim = null; Input.stickX = Input.stickY = 0;
+  for (const a of host?.acts ?? []) { Input.held[a.act] = false; a.el.classList.remove('hot'); }
 }
 
 /** A way over the ground from a drag on the screen (dx rightward, dy upward, px): the unit vector, world x and z. */
@@ -291,6 +296,16 @@ export const Touch = {
       s.addEventListener('pointerup', (e) => onSpellUp(e, false));
       s.addEventListener('pointercancel', (e) => onSpellUp(e, true));
     });
+    for (const a of h.acts ?? []) {
+      a.el.addEventListener('pointerdown', (e) => {
+        if (e.pointerType !== 'touch' || !h.playing()) return;
+        e.preventDefault();
+        if (a.act === 'lock') { Input.tap.lock = true; return; }
+        Input.held[a.act] = true; a.el.setPointerCapture(e.pointerId); a.el.classList.add('hot');
+      });
+      const up = (): void => { Input.held[a.act] = false; a.el.classList.remove('hot'); };
+      a.el.addEventListener('pointerup', up); a.el.addEventListener('pointercancel', up);
+    }
     // the strike is held: blows follow one another for as long as the thumb is down
     h.attack.addEventListener('pointerdown', (e) => {
       if (e.pointerType !== 'touch' || !h.playing()) return;

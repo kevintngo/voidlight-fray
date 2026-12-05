@@ -16,7 +16,7 @@ export function makePauseMenu(host: PanelHost): Panel {
     list.append(el('li', '', root));
   };
   row('Resume', key('Esc'), () => host.open('play'));
-  row('Loadout', key('Tab'), () => host.open('loadout'));
+  if (!host.souls) row('Loadout', key('Tab'), () => host.open('loadout'));
   list.append(el('li', 'gap stitch'));
   row('Switch hero', host.nextHero.name, () => host.go('hero'));
   if (host.nextLevel.id !== host.level.id) row('Switch level', host.nextLevel.name, () => host.go('level'));

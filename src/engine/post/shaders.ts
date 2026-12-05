@@ -179,6 +179,15 @@ export const VOLU: U = Object.assign({
   uDensity: { value: 0.055 },
   /** how much of the rain's haze there is per metre, and how fast it thins with height above uFogY */
   uFog: { value: 0.0075 }, uFogY: { value: 4 },
+  /** how fast that haze thins with height (per metre), and how many times over the air shows the light it holds */
+  uFogH: { value: 0.055 }, uAir: { value: 1 },
+  /**
+   * Snow the wind carries along the ground, where a place has it: a low drift that lies on the ground whatever its
+   * height, torn into streamers along the wind. uLow: how much of it there is to a metre (0: none), one over the
+   * height it reaches (m), how far from the eye it is drawn (m). uLowW: the way the wind goes (x, z) and how far it has
+   * carried the drift (m). tLowH: the ground's height in metres over uLowRect (x0, z0, 1 / width, 1 / depth).
+   */
+  uLow: { value: new Vector4(0, 1, 120, 0) }, uLowW: { value: new Vector4(1, 0, 0, 0) }, tLowH: { value: null }, uLowRect: { value: new Vector4(0, 0, 1, 1) },
   uMist: { value: 0.2 }, uMistCol: { value: new Color(0.3, 0.4, 0.6) },
   uPL: { value: Array.from({ length: POOL_N }, () => new Vector4()) }, uPLc: { value: Array.from({ length: POOL_N }, () => new Vector3()) },
   /**
@@ -190,6 +199,8 @@ export const VOLU: U = Object.assign({
   uMistB: { value: [new Color(0, 0, 0), new Color(0, 0, 0), new Color(0, 0, 0), new Color(0, 0, 0)] },
   /** the key light's shadow map, and what carries a world point into it */
   tShadow: { value: null }, uShadowMat: { value: new Matrix4() }, uShadowOn: { value: 0 },
+  /** how far to either side (m) the air looks for the key's shadow: in thick air a shaft's edge is soft, and one drawn hard is a pane of glass */
+  uShadowSoft: { value: 0 },
   /**
    * Under a roof the air is still and holds its dust: what of the key's light comes in through a breach or a door
    * shows in it as a shaft. x: how many times over the key lights the air there (0: as anywhere); y: the height by which
@@ -200,7 +211,8 @@ export const VOLU: U = Object.assign({
   uKeyDir: STORM.uKeyDir, uKeyCol: STORM.uKeyCol, uFogCol: STORM.uFogCol, uFlash: STORM.uFlash, uFlashDir: STORM.uFlashDir, uDrift: STORM.uDrift, uRain: STORM.uRain,
 }, CAMU);
 export const VOL_FS = /* glsl */ `${GLSL_CAM}
-uniform vec3 uMistCol, uKeyDir, uKeyCol, uFogCol, uFlashDir; uniform float uDensity, uMist, uFog, uFogY, uShadowOn, uRain; uniform vec4 uFlash; uniform vec2 uDrift; uniform int uVolN;
+uniform vec3 uMistCol, uKeyDir, uKeyCol, uFogCol, uFlashDir; uniform float uDensity, uMist, uFog, uFogY, uFogH, uAir, uShadowOn, uShadowSoft, uRain; uniform vec4 uFlash; uniform vec2 uDrift; uniform int uVolN;
+uniform vec4 uLow, uLowW, uLowRect; uniform sampler2D tLowH;
 uniform vec4 uPL[${POOL_N}]; uniform vec3 uPLc[${POOL_N}];
 uniform float uGround; uniform sampler2D tFieldA, tFieldB; uniform vec4 uFieldRect; uniform vec3 uMistB[4]; uniform vec2 uShaft;
 ${GLSL_ROOF}
@@ -223,8 +235,15 @@ void main(){
     float t1 = tEnd*pow((float(i) + 1.)/float(uVolN), 1.8), dt = t1 - tp, t = tp + dt*j; tp = t1;
     vec3 p = O + rd*t;
     // rain comes in sheets that the wind walks across the land, and all of it thins with height
-    float dens = fog*(.5 + 1.05*fn((p.xz - uDrift)*.03 + p.y*.018))*exp(-max(p.y - uFogY, 0.)*.055);
+    float dens = fog*(.5 + 1.05*fn((p.xz - uDrift)*.03 + p.y*.018))*exp(-max(p.y - uFogY, 0.)*uFogH);
     vec3 own = vec3(0.);
+    if (uLow.x > 0. && t < uLow.z){
+      // snow going along the ground on the wind: it keeps to the ground, lifts in tongues, and comes in streamers
+      // many times longer than they are wide, which go by faster than the eye walks
+      float dy = p.y - texture2D(tLowH, (p.xz - uLowRect.xy)*uLowRect.zw).r;
+      if (dy < 7.){ vec2 lw = vec2(dot(p.xz, uLowW.xy) - uLowW.z, dot(p.xz, vec2(-uLowW.y, uLowW.x)));
+        float n = fn(lw*vec2(.05, .3))*.62 + fn(lw*vec2(.16, .85) + vec2(uLowW.z*.35, p.y*.7))*.38, lift = .55 + 1.1*fn(lw*vec2(.03, .11) + 7.3);
+        dens += uLow.x*smoothstep(.34, .72, n)*exp(-max(dy, 0.)*uLow.y/lift)*smoothstep(uLow.z, uLow.z*.55, t)*(1. - roofed(p)); } }
     if (uGround > .5){ vec2 fu = (p.xz - uFieldRect.xy)*uFieldRect.z;
       if (fu.x > 0. && fu.x < 1. && fu.y > 0. && fu.y < 1. && p.y > -9. && p.y < 14.){ vec4 A = texture2D(tFieldA, fu), F = texture2D(tFieldB, fu);
         // mist lies thickest in the hollows and on standing water, takes its colour from what it lies on, and where the
@@ -234,14 +253,17 @@ void main(){
         float wS = max(0., 1. - A.r - A.g - A.b - A.a);
         own = (uMistCol*wS + uMistB[0]*A.r + uMistB[1]*A.g + uMistB[2]*A.b + uMistB[3]*A.a)*md*uMist*.055; dens += md*uMist*.035; } }
     float sh = 1.;
-    if (uShadowOn > .5 && t < 110.){ vec4 sc = uShadowMat*vec4(p, 1.); vec3 s3 = sc.xyz/sc.w;
+    if (uShadowOn > .5 && t < 110.){ float fi = float(i);
+      // (the same 4x4 pattern the walk is jittered with, a different turn of it for each step and each way: the 4x4 filter takes it out again, as noise it would not)
+      vec3 ps = uShadowSoft > 0. ? p + (vec3(b16(gl_FragCoord.xy + vec2(fi, 2.*fi + 1.)), b16(gl_FragCoord.xy + vec2(3.*fi + 2., fi)), b16(gl_FragCoord.xy + vec2(2.*fi + 3., 3.*fi + 2.))) - .5)*uShadowSoft*2. : p;
+      vec4 sc = uShadowMat*vec4(ps, 1.); vec3 s3 = sc.xyz/sc.w;
       if (s3.x > 0. && s3.x < 1. && s3.y > 0. && s3.y < 1. && s3.z < 1.) sh = texture(tShadow, vec3(s3.xy, s3.z - .0015)); }
     float a = 1. - exp(-dens*dt);
     if (uShaft.x > 0. && sh > 0. && p.y < uShaft.y) sh *= 1. + uShaft.x*roofed(p)*smoothstep(uShaft.y, uShaft.y - 6., p.y);
-    S += T*((uFogCol + uKeyCol*phK*sh + uFlash.rgb*phF*.45)*a + own*dt); T *= 1. - a;
+    S += T*(((uFogCol + uKeyCol*phK*sh)*uAir + uFlash.rgb*phF*.45)*a + own*dt); T *= 1. - a;
   }
   // and past where the walk ends, the rest is one even haze
-  if (tScene > tEnd){ float a = 1. - exp(-fog*.45*exp(-max(O.y + rd.y*300. - uFogY, 0.)*.03)*(min(tScene, 900.) - tEnd)); S += T*(uFogCol + uKeyCol*phK*.5 + uFlash.rgb*phF*.45)*a; T *= 1. - a; }
+  if (tScene > tEnd){ float a = 1. - exp(-fog*.45*exp(-max(O.y + rd.y*300. - uFogY, 0.)*.03)*(min(tScene, 900.) - tEnd)); S += T*((uFogCol + uKeyCol*phK*.5)*uAir + uFlash.rgb*phF*.45)*a; T *= 1. - a; }
   gl_FragColor = vec4(S + glow, T);
 }`;
 
